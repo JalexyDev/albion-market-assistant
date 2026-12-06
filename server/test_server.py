@@ -147,6 +147,7 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(len({row['id'] for row in created}), 1)
         items = self.get('portfolio')['items']
         self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]['name_ru'], 'Стальные доспехи')
         self.assertIsNotNone(items[0]['recommendation'])
         position = items[0]['id']
         close = dict(request_id='partial', id=position, quantity=3, exit_unit_price=200)
@@ -260,6 +261,7 @@ class ServerTest(unittest.TestCase):
         closed = self.get('portfolio', state='closed', limit=1)
         self.assertEqual(closed['total'], 1)
         self.assertEqual(closed['items'][0]['id'], result['id'])
+        self.assertEqual(closed['items'][0]['name_ru'], 'Стальные доспехи')
 
     def test_http_auth_cors_and_json(self):
         with create_server(self.app, '127.0.0.1', 0) as server:

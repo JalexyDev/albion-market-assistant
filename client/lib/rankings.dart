@@ -92,6 +92,7 @@ class _RankingsScreenState extends State<RankingsScreen> {
               children: [
                 Wrap(
                   spacing: 8,
+                  runSpacing: 6,
                   children: [
                     ChoiceChip(
                       label: const Text('Движение цен'),
@@ -143,7 +144,7 @@ class _RankingsScreenState extends State<RankingsScreen> {
                 ),
                 if (movementRanking) ...[
                   const SizedBox(height: 10),
-                  Wrap(spacing: 8, children: [
+                  Wrap(spacing: 8, runSpacing: 6, children: [
                     ChoiceChip(
                       label: const Text('Топ роста'),
                       selected: !drops,
@@ -167,7 +168,10 @@ class _RankingsScreenState extends State<RankingsScreen> {
                     }),
                   ),
                 ],
+                const SizedBox(height: 12),
                 FilterChip(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 5, vertical: 4),
                   label: Text(
                     opportunities
                         ? 'Котировки старше 2 дней'

@@ -416,7 +416,8 @@ class _PositionDialogState extends State<_PositionDialog> {
                     ),
                     const SizedBox(height: 10),
                   ],
-                  Fields(
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
                       if (!closing) ...[
                         Select(
@@ -425,14 +426,17 @@ class _PositionDialogState extends State<_PositionDialog> {
                           options: {...cities}..remove('Black Market'),
                           onChanged: (value) => setState(() => city = value),
                         ),
+                        const SizedBox(height: 12),
                         Select(
                           label: 'Качество',
                           value: quality,
                           options: qualities,
                           onChanged: (value) => setState(() => quality = value),
                         ),
+                        const SizedBox(height: 12),
                       ],
                       NumField(label: 'Количество', controller: quantity),
+                      const SizedBox(height: 12),
                       NumField(
                         label: closing ? 'Продажа за шт.' : 'Закупка за шт.',
                         controller: price,

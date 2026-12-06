@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 
 import 'api.dart';
@@ -417,6 +418,23 @@ class ItemIcon extends StatelessWidget {
   final MarketItem item;
   final double size;
 
+  static final bundledIcons = AssetManifest.loadFromAssetBundle(rootBundle)
+      .then((manifest) => manifest.listAssets().toSet());
+
+  Widget fallback() {
+    final icon = switch (item.category.toLowerCase()) {
+      'weapon' || 'weapons' => Icons.gavel_outlined,
+      'armor' || 'armors' => Icons.shield_outlined,
+      'material' ||
+      'materials' ||
+      'resource' ||
+      'resources' =>
+        Icons.layers_outlined,
+      _ => Icons.diamond_outlined,
+    };
+    return Icon(icon, color: gold, size: size * .48);
+  }
+
   @override
   Widget build(BuildContext context) => Container(
         width: size,
@@ -427,21 +445,20 @@ class ItemIcon extends StatelessWidget {
           borderRadius: BorderRadius.circular(9),
           border: Border.all(color: line),
         ),
-        child: Image.asset(
-          'assets/albion/${item.id}.png',
-          fit: BoxFit.contain,
-          errorBuilder: (context, error, stack) {
-            final icon = switch (item.category.toLowerCase()) {
-              'weapon' || 'weapons' => Icons.gavel_outlined,
-              'armor' || 'armors' => Icons.shield_outlined,
-              'material' ||
-              'materials' ||
-              'resource' ||
-              'resources' =>
-                Icons.layers_outlined,
-              _ => Icons.diamond_outlined,
-            };
-            return Icon(icon, color: gold, size: size * .48);
+        child: FutureBuilder<Set<String>>(
+          future: bundledIcons,
+          builder: (context, snapshot) {
+            final paths = snapshot.data;
+            final exact = 'assets/albion/${item.id}.png';
+            final base = 'assets/albion/${item.id.split('@').first}.png';
+            final path = paths?.contains(exact) == true ? exact : base;
+            if (paths?.contains(path) != true) return fallback();
+            return Image.asset(
+              path,
+              fit: BoxFit.contain,
+              excludeFromSemantics: true,
+              errorBuilder: (context, error, stack) => fallback(),
+            );
           },
         ),
       );
@@ -474,7 +491,7 @@ class PeriodControl extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Wrap(
         spacing: 6,
-        runSpacing: 3,
+        runSpacing: 6,
         children: [
           for (final (index, period) in marketPeriods.indexed)
             ChoiceChip(

@@ -204,6 +204,30 @@ void main() {
     expect(find.text('Камень'), findsNothing);
   });
 
+  testWidgets('purchase dialog lays out on a narrow phone', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(390, 740);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    final api = MarketApi(
+      parseEndpoint('http://127.0.0.1:8766'),
+      client: MockClient((_) async => response({'items': [], 'total': 0})),
+    );
+    addTearDown(api.close);
+    await tester.pumpWidget(MaterialApp(
+      theme: marketTheme(),
+      home: Scaffold(body: PortfolioScreen(api: api, onTrade: (_) {})),
+    ));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Добавить покупку'));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(find.text('Выбрать предмет'), findsOneWidget);
+    expect(find.text('Количество'), findsOneWidget);
+    expect(find.text('Закупка за шт.'), findsOneWidget);
+    expect(find.text('Сохранить'), findsOneWidget);
+  });
+
   testWidgets('narrow catalog opens chart screen and returns to results',
       (tester) async {
     tester.view.physicalSize = const Size(400, 800);

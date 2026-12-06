@@ -52,8 +52,11 @@ class Portfolio:
         items = []
         for row in rows:
             entry = dict(row)
+            item = market.lookup(entry['item'], required=False)
+            if item is not None:
+                entry.update(item=item['item'], name_ru=item['name_ru'])
             if not entry['closed_at']:
-                entry['recommendation'] = recommend(market, entry, premium, target)
+                entry['recommendation'] = recommend(market, entry, premium, target) if item is not None else None
             items.append(entry)
         return dict(items=items, total=total)
 
@@ -114,10 +117,7 @@ class Portfolio:
 
 
 def recommend(market, entry, premium, target):
-    item_row = market.lookup(entry['item'], required=False)
-    if item_row is None:
-        return None
-    item, qual = item_row['item'], entry['quality']
+    item, qual = entry['item'], entry['quality']
     options = []
     for city in CITIES:
         rows = market.volumes(item, city, qual)
