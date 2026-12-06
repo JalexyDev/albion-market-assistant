@@ -26,9 +26,11 @@ class _RankingsScreenState extends State<RankingsScreen> {
   DateTimeRange? custom;
   bool stale = false;
   bool opportunities = false;
+  bool drops = false;
   int target = 30;
   late Future<Json> results = fetch();
   late Future<Json> status = widget.api.get('status');
+  bool get movementRanking => !opportunities && sort == 'change_pct';
 
   Future<Json> fetch() {
     if (opportunities) {
@@ -44,6 +46,7 @@ class _RankingsScreenState extends State<RankingsScreen> {
       'city': city,
       'quality': quality,
       'sort': sort,
+      'order': movementRanking && drops ? 'asc' : 'desc',
       'from': range.start.toUtc().toIso8601String(),
       'to': range.end.toUtc().toIso8601String(),
       'include_stale': stale,
@@ -138,6 +141,21 @@ class _RankingsScreenState extends State<RankingsScreen> {
                     ),
                   ],
                 ),
+                if (movementRanking) ...[
+                  const SizedBox(height: 10),
+                  Wrap(spacing: 8, children: [
+                    ChoiceChip(
+                      label: const Text('Топ роста'),
+                      selected: !drops,
+                      onSelected: (_) => change(() => drops = false),
+                    ),
+                    ChoiceChip(
+                      label: const Text('Топ падения'),
+                      selected: drops,
+                      onSelected: (_) => change(() => drops = true),
+                    ),
+                  ]),
+                ],
                 if (!opportunities) ...[
                   const SizedBox(height: 10),
                   PeriodControl(
@@ -168,6 +186,11 @@ class _RankingsScreenState extends State<RankingsScreen> {
               retry: () => change(() {}),
               builder: (data) {
                 final items = objects(data['items']).where((item) {
+                  if (movementRanking) {
+                    final change = number(item['change_pct']);
+                    if (change == null || (drops ? change >= 0 : change <= 0))
+                      return false;
+                  }
                   final time = stamp(
                     item['observed_at'] ?? item['latest_observed_at'],
                   );
@@ -179,12 +202,18 @@ class _RankingsScreenState extends State<RankingsScreen> {
                           item['stale'] != true &&
                           !tooOld);
                 }).toList();
-                if (items.isEmpty)
+                if (items.isEmpty) {
                   return Empty(
-                    opportunities
-                        ? 'Для этих параметров подходящих маршрутов пока нет.'
-                        : 'За выбранный период нет сопоставимых наблюдений.',
-                  );
+                      switch ((opportunities, movementRanking, drops)) {
+                    (true, _, _) =>
+                      'Для этих параметров подходящих маршрутов пока нет.',
+                    (_, true, true) =>
+                      'За выбранный период падения цен не наблюдалось.',
+                    (_, true, false) =>
+                      'За выбранный период роста цен не наблюдалось.',
+                    _ => 'За выбранный период нет сопоставимых наблюдений.',
+                  });
+                }
                 return Column(
                   children: [
                     for (final entry in items)

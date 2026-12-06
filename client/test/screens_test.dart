@@ -132,11 +132,16 @@ void main() {
   });
 
   testWidgets(
-      'market direction arrows follow period movement, independently of deviation',
+      'gainers and losers request separate rankings and filter by period direction',
       (tester) async {
+    final orders = <String?>[];
     final api = MarketApi(
       parseEndpoint('http://127.0.0.1:8766'),
       client: MockClient((request) async {
+        if (request.url.path.endsWith('/rankings')) {
+          expect(request.url.queryParameters['sort'], 'change_pct');
+          orders.add(request.url.queryParameters['order']);
+        }
         return response(
           request.url.path.endsWith('/status')
               ? {'catalog_count': 2, 'quote_count': 45}
@@ -160,6 +165,7 @@ void main() {
                       'change_pct': 30,
                       'freshness': 'stale'
                     },
+                    {'item': 'T4_STONE', 'name_ru': 'Камень', 'change_pct': 0},
                   ]
                 },
         );
@@ -173,16 +179,29 @@ void main() {
               api: api, onItem: (_) {}, onTrade: (item, buy, sell, quality) {}),
         )));
     await tester.pumpAndSettle();
+    expect(orders, ['desc']);
     expect(find.byIcon(Icons.arrow_upward), findsOneWidget);
-    expect(find.byIcon(Icons.arrow_downward), findsOneWidget);
+    expect(find.byIcon(Icons.arrow_downward), findsNothing);
     expect(find.text('15%'), findsOneWidget);
-    expect(find.text('10%'), findsOneWidget);
+    expect(find.text('Ткань'), findsNothing);
+    expect(find.text('Камень'), findsNothing);
     expect(find.text('Доски'), findsNothing);
     final checkbox = find.text('Показывать устаревшие');
     await tester.ensureVisible(checkbox);
     await tester.tap(checkbox);
     await tester.pumpAndSettle();
     expect(find.text('Доски'), findsOneWidget);
+    final losers = find.text('Топ падения');
+    await tester.ensureVisible(losers);
+    await tester.tap(losers);
+    await tester.pumpAndSettle();
+    expect(orders, ['desc', 'desc', 'asc']);
+    expect(find.byIcon(Icons.arrow_upward), findsNothing);
+    expect(find.byIcon(Icons.arrow_downward), findsOneWidget);
+    expect(find.text('10%'), findsOneWidget);
+    expect(find.text('Сумка'), findsNothing);
+    expect(find.text('Доски'), findsNothing);
+    expect(find.text('Камень'), findsNothing);
   });
 
   testWidgets('narrow catalog opens chart screen and returns to results',
