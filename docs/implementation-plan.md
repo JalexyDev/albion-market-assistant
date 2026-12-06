@@ -31,3 +31,10 @@ Python-сборщик, локальная SQLite в режиме WAL и отде
 ## Открытые параметры
 
 Порог доходности по умолчанию, формула комиссий с учётом действующих правил игры, условия домашней сети и хостинг после замеров. Функции, выходящие в сеть, проходят проверку доступа до публикации.
+
+## Задачи GitHub
+
+- [Сбор и профилирование #1](https://github.com/JalexyDev/albion-market-assistant/issues/1), [каталог #2](https://github.com/JalexyDev/albion-market-assistant/issues/2), [хранение #3](https://github.com/JalexyDev/albion-market-assistant/issues/3), [API #4](https://github.com/JalexyDev/albion-market-assistant/issues/4).
+- [Платформенные сборки #5](https://github.com/JalexyDev/albion-market-assistant/issues/5), [каталог и графики #6](https://github.com/JalexyDev/albion-market-assistant/issues/6), [иконки #7](https://github.com/JalexyDev/albion-market-assistant/issues/7), [топы #10](https://github.com/JalexyDev/albion-market-assistant/issues/10).
+- [Портфель #8](https://github.com/JalexyDev/albion-market-assistant/issues/8), [цена сделки и комиссии #9](https://github.com/JalexyDev/albion-market-assistant/issues/9), [закупка #11](https://github.com/JalexyDev/albion-market-assistant/issues/11).
+- [Прогноз #12](https://github.com/JalexyDev/albion-market-assistant/issues/12), [оборот и партии #13](https://github.com/JalexyDev/albion-market-assistant/issues/13), [крафт #14](https://github.com/JalexyDev/albion-market-assistant/issues/14), [приёмка и перенос #15](https://github.com/JalexyDev/albion-market-assistant/issues/15).
