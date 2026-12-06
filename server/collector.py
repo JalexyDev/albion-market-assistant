@@ -14,6 +14,10 @@ from urllib.error import HTTPError
 from urllib.parse import quote, urlencode
 from urllib.request import Request, urlopen
 
+if __package__:
+    from .storage import CATALOG_VERSION, SCHEMA as EXTENSIONS, canonical_id, item_parts
+else:
+    from storage import CATALOG_VERSION, SCHEMA as EXTENSIONS, canonical_id, item_parts
 
 HOST = 'https://east.albion-online-data.com/api/v2/stats/'
 CITIES = 'Bridgewatch,Martlock,Thetford,Lymhurst,Fort Sterling,Caerleon,Brecilien,Black Market'
@@ -30,7 +34,11 @@ CREATE TABLE IF NOT EXISTS history (
 CREATE TABLE IF NOT EXISTS festivities (confirmed TEXT PRIMARY KEY, body TEXT);
 CREATE TABLE IF NOT EXISTS collector_state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS batch_history (first_item TEXT PRIMARY KEY, last_success TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS intraday_batch_history (first_item TEXT PRIMARY KEY, last_success TEXT NOT NULL);
 '''
+UPSERT_HISTORY = '''INSERT INTO history VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT DO UPDATE SET price=excluded.price, volume=excluded.volume, received=excluded.received
+    WHERE history.price<>excluded.price OR history.volume<>excluded.volume'''
 
 
 def array(value):
@@ -43,29 +51,78 @@ def import_catalog(db, runtime):
     data = json.loads((runtime / 'items.json').read_text(encoding='utf-8-sig'))['items']
     names = {row['UniqueName']: (row.get('LocalizedNames') or {}).get('RU-RU')
              for row in json.loads((runtime / 'names.json').read_text(encoding='utf-8-sig'))}
-    recipes = {}
+    recipes, metadata, aliases, craft_categories = {}, {}, {}, {}
     ingredients = set()
-    for group in data.values():
+    for group_name, group in data.items():
         for item in array(group):
             if not isinstance(item, dict) or '@uniquename' not in item:
                 continue
-            item_id = item['@uniquename']
+            original_id = item['@uniquename']
+            item_id = canonical_id(original_id, names)
+            if original_id != item_id:
+                aliases[original_id] = item_id
             variants = [(item_id, item)]
             variants.extend((f"{item_id}@{variant['@enchantmentlevel']}", variant)
                             for variant in array((item.get('enchantments') or {}).get('enchantment')))
             for variant_id, variant in variants:
+                metadata[variant_id] = (*item_parts(variant_id), item.get('@shopcategory') or group_name)
                 requirements = array(variant.get('craftingrequirements'))
                 if requirements:
-                    recipes[variant_id] = json.dumps(requirements, ensure_ascii=False)
+                    if crafting_category := item.get('@craftingcategory'):
+                        craft_categories[variant_id] = crafting_category
                     for requirement in requirements:
-                        ingredients.update(resource['@uniquename']
-                                           for resource in array(requirement.get('craftresource'))
-                                           if '@uniquename' in resource)
+                        for resource in array(requirement.get('craftresource')):
+                            original_resource = resource.get('@uniquename')
+                            if original_resource:
+                                resource_id = canonical_id(original_resource, names)
+                                resource['@uniquename'] = resource_id
+                                ingredients.add(resource_id)
+                                if original_resource != resource_id:
+                                    aliases[original_resource] = resource_id
+                    recipes[variant_id] = json.dumps(requirements, ensure_ascii=False)
     scope = sorted(recipes.keys() | ingredients)
     with db:
+        db.execute('DELETE FROM catalog')
+        db.execute('DELETE FROM catalog_meta')
+        db.execute('DELETE FROM item_aliases')
+        db.execute('DELETE FROM craft_categories')
         db.executemany('INSERT OR REPLACE INTO catalog VALUES (?, ?, ?)',
                        ((item, names.get(item) or names.get(item.split('@')[0]) or item, recipes.get(item))
                         for item in scope))
+        db.executemany('INSERT INTO catalog_meta VALUES (?, ?, ?, ?)',
+                       ((item, *metadata.get(item, (*item_parts(item), 'material'))) for item in scope))
+        db.executemany('INSERT INTO item_aliases VALUES (?, ?)', aliases.items())
+        db.executemany('INSERT INTO craft_categories VALUES (?, ?)', craft_categories.items())
+        merge_aliases(db, aliases)
+        db.execute("INSERT OR REPLACE INTO collector_state VALUES ('catalog_version', ?)", (CATALOG_VERSION,))
+        db.execute("DELETE FROM collector_state WHERE key='cursor'")
+        db.execute("DELETE FROM collector_state WHERE key='intraday_cursor'")
+        db.execute("""INSERT INTO collector_state (key,value)
+            SELECT 'previous_collection',MAX(last_success) FROM batch_history HAVING COUNT(*)>0
+            ON CONFLICT DO UPDATE SET value=MAX(value,excluded.value)""")
+        db.execute('DELETE FROM batch_history')
+        db.execute('DELETE FROM intraday_batch_history')
+
+
+def merge_aliases(db, aliases):
+    for alias, item in aliases.items():
+        db.execute('''INSERT OR IGNORE INTO history_revisions
+            SELECT ?,city,quality,hours,observed,price,volume,received FROM history_revisions WHERE item=?''',
+                   (item, alias))
+        db.execute('''INSERT OR IGNORE INTO history_revisions
+            SELECT ?,city,quality,hours,observed,price,volume,received FROM history
+            WHERE item IN (?,?) AND EXISTS (SELECT 1 FROM history h WHERE h.item=?)''',
+                   (item, alias, item, alias))
+        for table, columns, updates in (
+            ('quotes', 'city,quality,side,observed,price,received', 'price=excluded.price,received=excluded.received'),
+            ('history', 'city,quality,hours,observed,price,volume,received',
+             'price=excluded.price,volume=excluded.volume,received=excluded.received'),
+            ('depth_books', 'city,quality,received,body', 'received=excluded.received,body=excluded.body'),
+        ):
+            db.execute(f'''INSERT INTO {table} SELECT ?,{columns} FROM {table} WHERE item=?
+                ON CONFLICT DO UPDATE SET {updates} WHERE excluded.received>{table}.received''', (item, alias))
+            db.execute(f'DELETE FROM {table} WHERE item=?', (alias,))
+        db.execute('DELETE FROM history_revisions WHERE item=?', (alias,))
 
 
 def fetch(path, params=None):
@@ -88,10 +145,10 @@ def quotes(data, received):
                        row[side], received)
 
 
-def history(data, received):
+def history(data, received, hours=24):
     for row in data:
         for bucket in row['data']:
-            yield (row['item_id'], row['location'], row['quality'], 24, bucket['timestamp'].removesuffix('Z'),
+            yield (row['item_id'], row['location'], row['quality'], hours, bucket['timestamp'].removesuffix('Z'),
                    bucket['avg_price'], bucket['item_count'], received)
 
 
@@ -105,6 +162,8 @@ def three_months_ago(now):
 def expire(db, now):
     cutoff = three_months_ago(now).replace(tzinfo=None).isoformat(timespec='seconds')
     db.execute('DELETE FROM history WHERE observed < ?', (cutoff,))
+    db.execute('DELETE FROM history_revisions WHERE observed < ?', (cutoff,))
+    db.execute('DELETE FROM depth_books WHERE received < ?', (cutoff,))
     db.execute('DELETE FROM festivities WHERE confirmed < ?', (cutoff + 'Z',))
     db.execute('''DELETE FROM quotes AS old WHERE observed < ? AND EXISTS (
       SELECT 1 FROM quotes AS newer WHERE newer.item=old.item AND newer.city=old.city
@@ -130,15 +189,74 @@ def peak_memory_bytes():
     return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * (1 if sys.platform == 'darwin' else 1024)
 
 
-def collect(db, runtime, limit):
+def store_depth(db, data, ids, received):
+    if not isinstance(data, list):
+        raise ValueError('Invalid orderbook response')
+    valid = set(ids)
+    rows = []
+    for book in data:
+        item, city, quality = book['item_id'], book['city'], int(book['quality'])
+        if item not in valid or city not in CITIES.split(',') or quality not in range(1, 6):
+            continue
+        body = {side: [dict(price=int(level['price']), amount=int(level['amount']), updated_at=level['updated_at'])
+                       for level in book[side] if int(level['price']) > 0 and int(level['amount']) > 0]
+                for side in ('buy', 'sell')}
+        rows.append((item, city, quality, received, json.dumps(body, separators=(',', ':'))))
+    if not valid:
+        return
+    db.executemany('DELETE FROM depth_books WHERE item=? AND received<=?', ((item, received) for item in valid))
+    db.executemany('''INSERT INTO depth_books VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT DO UPDATE SET received=excluded.received,body=excluded.body
+        WHERE excluded.received>=depth_books.received''', rows)
+
+
+def collect_intraday(db, batches, now, budget):
+    if not budget:
+        return 0, 0, 0, 'skipped'
+    saved = db.execute("SELECT value FROM collector_state WHERE key='intraday_cursor'").fetchone()
+    cursor = int(saved[0]) % len(batches) if saved else 0
+    requests = downloaded = completed = 0
+    status = 'ok'
+    for offset in range(min(budget, len(batches))):
+        index = (cursor + offset) % len(batches)
+        first_item = batches[index][0]
+        saved = db.execute('SELECT last_success FROM intraday_batch_history WHERE first_item=?', (first_item,)).fetchone()
+        start = now.date() - timedelta(days=15)
+        if saved:
+            start = max(start, datetime.fromisoformat(saved[0]).date() - timedelta(days=2))
+        ids = ','.join(quote(item, safe='') for item in batches[index]) + '.json'
+        params = {'locations': CITIES, 'qualities': '1,2,3,4,5', 'time-scale': 6,
+                  'date': start.isoformat(), 'end_date': now.date().isoformat()}
+        try:
+            time.sleep(1.1)
+            data, size = fetch(f'history/{ids}', params)
+            requests += 1
+            downloaded += size
+            received = datetime.now(UTC).replace(tzinfo=None).isoformat(timespec='microseconds')
+            with db:
+                db.executemany(UPSERT_HISTORY, history(data, received, hours=6))
+                db.execute("INSERT OR REPLACE INTO collector_state VALUES ('intraday_cursor',?)", (str(index + 1),))
+                db.execute('INSERT OR REPLACE INTO intraday_batch_history VALUES (?,?)', (first_item, received))
+            completed += 1
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            status = f'HTTP {error.code}' if isinstance(error, HTTPError) else f'{type(error).__name__}: {error}'
+            break
+    return requests, downloaded, completed, status
+
+
+def collect(db, runtime, limit, include_depth=True, intraday_batches=12):
     started, cpu_started = time.monotonic(), time.process_time()
     db.executescript(SCHEMA)
     db.execute('PRAGMA journal_mode=WAL')
-    if not db.execute('SELECT 1 FROM catalog LIMIT 1').fetchone():
+    db.executescript(EXTENSIONS)
+    version = db.execute("SELECT value FROM collector_state WHERE key='catalog_version'").fetchone()
+    if version != (CATALOG_VERSION,):
         import_catalog(db, runtime)
     items = [row[0] for row in db.execute('SELECT item FROM catalog ORDER BY item')]
     batches = list(batched(items, 35))
     saved = db.execute("SELECT value FROM collector_state WHERE key='cursor'").fetchone()
+    if not batches:
+        raise ValueError('Catalog is empty')
     cursor = int(saved[0]) % len(batches) if saved else 0
     now = datetime.now(UTC)
     received = now.replace(tzinfo=None).isoformat(timespec='seconds')
@@ -153,6 +271,8 @@ def collect(db, runtime, limit):
     except HTTPError as error:
         if error.code != 404:
             status = f'festivities HTTP {error.code}'
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        status = f'festivities {type(error).__name__}: {error}'
     for offset in range(min(limit or len(batches), len(batches))):
         if status == 'festivities HTTP 429':
             break
@@ -166,40 +286,48 @@ def collect(db, runtime, limit):
             last_success = datetime.fromisoformat(previous[0]).date()
             start_date = max(start_date, last_success - timedelta(days=3))
         try:
-            for endpoint in ('prices', 'history'):
-                time.sleep(1)
-                query = params if endpoint == 'prices' else {
+            endpoints = ('prices', 'history', 'orderbook') if include_depth else ('prices', 'history')
+            for endpoint in endpoints:
+                # The published sustained ceiling is 300 requests per five minutes.
+                time.sleep(1.1)
+                query = {
                     **params, 'time-scale': 24, 'date': start_date.isoformat(), 'end_date': now.date().isoformat(),
-                }
+                } if endpoint == 'history' else {**params, 'qualities': '1,2,3,4,5'}
                 data, size = fetch(f'{endpoint}/{ids}', query)
+                endpoint_received = datetime.now(UTC).replace(tzinfo=None).isoformat(timespec='microseconds')
                 requests += 1
                 downloaded += size
                 with db:
                     if endpoint == 'prices':
                         db.executemany('INSERT OR IGNORE INTO quotes VALUES (?, ?, ?, ?, ?, ?, ?)',
-                                       quotes(data, received))
+                                       quotes(data, endpoint_received))
+                    elif endpoint == 'history':
+                        db.executemany(UPSERT_HISTORY, history(data, endpoint_received))
                     else:
-                        db.executemany('''INSERT INTO history VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                          ON CONFLICT DO UPDATE SET price=excluded.price, volume=excluded.volume,
-                          received=excluded.received
-                          WHERE history.price<>excluded.price OR history.volume<>excluded.volume''', history(data, received))
+                        store_depth(db, data, batches[index], endpoint_received)
             with db:
                 db.execute("INSERT OR REPLACE INTO collector_state VALUES ('cursor', ?)", (str(index + 1),))
                 db.execute('INSERT OR REPLACE INTO batch_history VALUES (?, ?)', (first_item, received))
             completed += 1
-        except (OSError, ValueError) as error:
+        except (OSError, ValueError, KeyError, TypeError) as error:
             if isinstance(error, HTTPError):
                 status = f'HTTP {error.code}, retry after {error.headers.get("Retry-After", "next run")}'
             else:
                 status = f'{type(error).__name__}: {error}'
             break
+    intraday = (0, 0, 0, 'skipped')
+    if completed and '429' not in status:
+        intraday = collect_intraday(db, batches, now, min(intraday_batches, limit) if limit else intraday_batches)
+    intraday_requests, intraday_bytes, intraday_completed, intraday_status = intraday
     with db:
         expire(db, now)
     db.execute('PRAGMA wal_checkpoint(TRUNCATE)')
     metrics = dict(status=status, observed_at=received, wall_seconds=round(time.monotonic() - started, 2),
                    cpu_seconds=round(time.process_time() - cpu_started, 2), peak_ram_bytes=peak_memory_bytes(),
-                   db_bytes=(runtime / 'market.sqlite3').stat().st_size, downloaded_bytes=downloaded,
-                   requests=requests, batches_completed=completed, total_batches=len(batches),
+                   db_bytes=(runtime / 'market.sqlite3').stat().st_size, downloaded_bytes=downloaded + intraday_bytes,
+                   requests=requests + intraday_requests, batches_completed=completed, total_batches=len(batches),
+                   intraday_batches_completed=intraday_completed, intraday_requests=intraday_requests,
+                   intraday_status=intraday_status,
                    rows={table: db.execute(f'SELECT count(*) FROM {table}').fetchone()[0]
                          for table in ('catalog', 'quotes', 'history', 'festivities')})
     line = json.dumps(metrics)
@@ -212,7 +340,12 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--runtime', type=Path, required=True)
     parser.add_argument('--limit-batches', type=int, default=0, help='0 collects the entire catalogue')
+    parser.add_argument('--no-depth', action='store_true', help='skip fetching orderbook snapshots')
+    parser.add_argument('--intraday-batches', type=int, default=12,
+                        help='additional batches of 6-hour history per run (0 disables them)')
     args = parser.parse_args()
+    if args.limit_batches < 0 or args.intraday_batches < 0:
+        parser.error('batch limits must be nonnegative')
     args.runtime.mkdir(parents=True, exist_ok=True)
     with closing(sqlite3.connect(args.runtime / 'market.sqlite3', timeout=30)) as connection:
-        collect(connection, args.runtime, args.limit_batches)
+        collect(connection, args.runtime, args.limit_batches, not args.no_depth, args.intraday_batches)

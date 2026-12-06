@@ -1,0 +1,169 @@
+"""Chronological price validation against observations available at each cutoff."""
+from collections import defaultdict
+from datetime import timedelta
+from math import ceil
+from statistics import median
+
+if __package__:
+    from .market import CITIES, choice, integer, number, quality, sql_time, string, utc
+else:
+    from market import CITIES, choice, integer, number, quality, sql_time, string, utc
+
+MODELS = ('last', 'weekly', 'ema')
+HORIZONS = (7, 14, 30)
+
+
+def estimates(points, target_date):
+    if not points:
+        return {}
+    price = ema = points[-1][1]
+    ema = points[0][1]
+    for _, point in points[1:]:
+        ema += 0.3 * (point - ema)
+    seasonal = [point for when, point in points if when.weekday() == target_date.weekday()]
+    return dict(last=price, weekly=median(seasonal[-4:]) if len(seasonal) >= 2 else price, ema=ema)
+
+
+def activity(rows, now, position_quantity=None):
+    start = now.date() - timedelta(days=14)
+    days = {utc(row['observed']).date(): row['volume'] for row in rows
+            if start <= utc(row['observed']).date() < now.date()}
+    coverage = len(days) / 14
+    daily = round(median(days.values()), 2) if days else None
+    batch = max(1, int(daily * 0.1)) if daily and len(days) >= 4 else None
+    if batch and position_quantity is not None:
+        batch = min(batch, position_quantity)
+    return daily, batch, coverage
+
+
+def spread(quantity, weights):
+    expected = [quantity * weight / sum(weights) for weight in weights]
+    counts = [int(part) for part in expected]
+    remainder = quantity - sum(counts)
+    by_fraction = sorted(range(len(weights)), key=lambda i: (-(expected[i] - counts[i]), i))
+    for i in by_fraction[:remainder]:
+        counts[i] += 1
+    return counts
+
+
+def suggested_schedule(market, item, city, qual, quantity):
+    if not quantity:
+        return None
+    today = market.now.replace(hour=0, minute=0, second=0, microsecond=0)
+    start = today - timedelta(days=14)
+    rows = market.db.execute('''SELECT observed,volume FROM history WHERE item=? AND city=? AND quality=?
+        AND hours=6 AND observed>? AND observed<=? AND volume>=0''', (item, city, qual, sql_time(start), sql_time(today)))
+    groups = defaultdict(dict)
+    for row in rows:
+        end = utc(row['observed'])
+        if end.hour % 6 or end.minute or end.second or end.microsecond:
+            continue
+        # Albion's daily API groups six-hour timestamps by subtracting one minute.
+        # The timestamp denotes the bucket end, so midnight closes the previous day.
+        begins = end - timedelta(hours=6)
+        groups[begins.date()][begins.hour] = row['volume']
+    complete = [daily for daily in groups.values() if len(daily) == 4 and sum(daily.values()) > 0]
+    hours = [0, 6, 12, 18]
+    if len(complete) >= 5:
+        weights = [median(daily[hour] / sum(daily.values()) for daily in complete) for hour in hours]
+    else:
+        weights = []
+    observed = any(weights)
+    if observed:
+        windows = list(zip(hours, [6, 12, 18, 24]))
+    else:
+        windows = [(8, 13)] if quantity == 1 else [(8, 13), (17, 22)] if quantity < 8 else [(6, 10), (10, 14), (14, 18), (18, 22)]
+        weights = [1] * len(windows)
+    quantities = spread(quantity, weights)
+    slots = [dict(start_hour_utc=window[0], end_hour_utc=window[1], quantity=count,
+                  volume_share=round(weights[i] / sum(weights), 4) if observed else None)
+             for i, (window, count) in enumerate(zip(windows, quantities)) if count]
+    return dict(basis='observed_6h' if observed else 'equal_split_heuristic', timezone='UTC',
+                covered_days=len(complete), window_days=14, slots=slots, total_quantity=quantity)
+
+
+def revisions(market, item, city, qual):
+    select_points = '''SELECT observed,price,volume,received FROM {table}
+        WHERE item=? AND city=? AND quality=? AND hours=24 AND observed>=?
+        AND observed<? AND price>0 AND volume>0'''
+    params = (item, city, qual, market.cutoff, sql_time(market.now))
+    result = defaultdict(list)
+    tables = ('history_revisions', 'history') if 'history_revisions' in market.tables else ('history',)
+    for table in tables:
+        for row in market.db.execute(select_points.format(table=table), params):
+            if not row['received']:
+                continue
+            observed, received = utc(row['observed']), utc(row['received'])
+            # Midnight-style bins and 23:59 labels both remain hidden until that UTC day closes.
+            available_at = max(received, observed.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1))
+            if available_at <= market.now:
+                result[observed.date()].append((available_at, received, row['price']))
+    return {day: sorted(versions) for day, versions in result.items()}
+
+
+def forecast(market, data):
+    item = market.lookup(string(data, 'item'))['item']
+    city, qual = choice(data, 'city', CITIES, 'Bridgewatch'), quality(data)
+    target = number(data, 'target_price', low=1) if data.get('target_price') not in (None, '') else None
+    position = integer(data, 'position_quantity') if data.get('position_quantity') not in (None, '') else None
+    rows = market.volumes(item, city, qual)
+    daily, batch, recent_coverage = activity(rows, market.now, position)
+    points = revisions(market, item, city, qual)
+    completed = sorted(points)
+    current = [(day, points[day][-1][2]) for day in completed]
+    validated = []
+    horizons = []
+    for horizon in HORIZONS:
+        sums = {model: 0.0 for model in MODELS}
+        samples = target_samples = hits = origins = 0
+        for origin in completed:
+            target_day = origin + timedelta(days=horizon)
+            if target_day >= market.now.date():
+                continue
+            cutoff = market.now.replace(year=origin.year, month=origin.month, day=origin.day,
+                                        hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
+            known = []
+            for day in completed:
+                if day > origin:
+                    break
+                versions = [version for version in points[day] if version[0] <= cutoff]
+                if versions:
+                    known.append((day, versions[-1][2]))
+            if len(known) < 5 or origin - known[-1][0] > timedelta(days=3):
+                continue
+            origins += 1
+            if target_day not in points:
+                continue
+            expected = estimates(known, target_day)
+            actual = points[target_day][0][2]
+            for model, prediction in expected.items():
+                sums[model] += abs(actual - prediction)
+            samples += 1
+            interval = [points[origin + timedelta(days=i)][0][2] for i in range(1, horizon + 1)
+                        if origin + timedelta(days=i) in points]
+            if target is not None and len(interval) >= ceil(0.7 * horizon):
+                target_samples += 1
+                hits += max(interval) >= target
+        metrics = {model: round(sums[model] / samples, 2) if samples else None for model in MODELS}
+        best = min(MODELS, key=lambda model: sums[model]) if samples >= 5 else 'last'
+        expected = estimates(current, market.now.date() + timedelta(days=horizon))
+        prediction = expected.get(best)
+        adequate = bool(current and (market.now.date() - current[-1][0]).days <= 3 and samples >= 5)
+        horizons.append(dict(days=horizon, predicted_price=round(prediction) if prediction is not None else None,
+                             target_hit_rate=round(hits / target_samples, 3) if target_samples >= 5 else None,
+                             samples=target_samples if target is not None else samples, model=best,
+                             status='validated' if adequate else 'insufficient_evidence'))
+        validated.append(dict(days=horizon, samples=samples, eligible_origins=origins, mae=metrics,
+                              signal_count=target_samples, target_hits=hits,
+                              coverage=round(samples / origins, 3) if origins else 0))
+    prices = sorted(value for _, value in current[-30:])
+    scenario = None if len(prices) < 5 else dict(days=90, low=prices[len(prices) // 10],
+                                                 base=median(prices), high=prices[(len(prices) * 9) // 10],
+                                                 status='scenario')
+    return dict(item=item, city=city, quality=qual, horizons=horizons, daily_volume=daily, suggested_batch=batch,
+                suggested_schedule=suggested_schedule(market, item, city, qual, batch),
+                batch_basis='10_percent_of_typical_observed_daily_volume', recent_coverage=recent_coverage,
+                backtest=dict(method='walk_forward_with_recorded_revisions', horizons=validated,
+                              status='validated' if any(h['status'] == 'validated' for h in horizons)
+                              else 'insufficient_evidence'),
+                scenario_90d=scenario, target_price=target)

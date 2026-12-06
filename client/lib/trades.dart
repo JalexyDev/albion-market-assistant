@@ -1,0 +1,493 @@
+import 'package:flutter/material.dart';
+
+import 'api.dart';
+import 'ui.dart';
+
+class TradeSelection {
+  const TradeSelection({
+    required this.item,
+    this.buyCity,
+    this.sellCity,
+    this.sellMode,
+    this.quality,
+    this.quantity,
+    this.acquisition,
+    this.premium,
+    this.roiTarget,
+  });
+
+  final MarketItem item;
+  final String? buyCity;
+  final String? sellCity;
+  final String? sellMode;
+  final int? quality;
+  final int? quantity;
+  final num? acquisition;
+  final bool? premium;
+  final int? roiTarget;
+}
+
+class TradesScreen extends StatefulWidget {
+  const TradesScreen({super.key, required this.api, this.selection});
+  final MarketApi api;
+  final TradeSelection? selection;
+
+  @override
+  State<TradesScreen> createState() => _TradesScreenState();
+}
+
+class _TradesScreenState extends State<TradesScreen> {
+  final quantity = TextEditingController(text: '1');
+  final listing = TextEditingController();
+  final acquisition = TextEditingController();
+  final orderPrice = TextEditingController();
+  final transport = TextEditingController();
+  MarketItem? item;
+  String buy = 'Bridgewatch';
+  String sell = 'Martlock';
+  String buyMode = 'instant';
+  String sellMode = 'instant';
+  int quality = 1;
+  int target = 30;
+  int maxAge = 2;
+  bool premium = true;
+  Future<Json>? trade;
+  Future<Json>? forecast;
+  String? formError;
+
+  @override
+  void initState() {
+    super.initState();
+    applySelection();
+  }
+
+  @override
+  void didUpdateWidget(TradesScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.selection != widget.selection) applySelection();
+  }
+
+  void applySelection() {
+    final selection = widget.selection;
+    if (selection == null) return;
+    item = selection.item;
+    buy = selection.buyCity ?? 'Bridgewatch';
+    sell = selection.sellCity ?? 'Martlock';
+    sellMode =
+        sell == 'Black Market' ? 'instant' : selection.sellMode ?? 'instant';
+    buyMode = 'instant';
+    quality = selection.quality ?? 1;
+    quantity.text = (selection.quantity ?? 1).toString();
+    premium = selection.premium ?? premium;
+    target = selection.roiTarget ?? target;
+    acquisition.text = selection.acquisition?.toString() ?? '';
+    listing.clear();
+    orderPrice.clear();
+    transport.clear();
+    invalidate();
+  }
+
+  void invalidate() {
+    trade = null;
+    forecast = null;
+    formError = null;
+  }
+
+  void change(VoidCallback update) => setState(() {
+        update();
+        invalidate();
+      });
+
+  bool validate({required bool forTrade}) {
+    final count = int.tryParse(quantity.text.trim());
+    final listed = parseAmount(listing.text);
+    final owned = parseAmount(acquisition.text);
+    final order = parseAmount(orderPrice.text);
+    final shipping = parseAmount(transport.text);
+    final message = switch ((item == null, count == null || count <= 0)) {
+      (true, _) => 'Выберите предмет.',
+      (_, true) => 'Введите целое количество больше нуля.',
+      _
+          when listing.text.trim().isNotEmpty &&
+              (listed == null || !listed.isFinite || listed <= 0) =>
+        'Введите положительную цену продажи.',
+      _
+          when forTrade &&
+              acquisition.text.trim().isNotEmpty &&
+              (owned == null || !owned.isFinite || owned <= 0) =>
+        'Введите положительную цену закупки.',
+      _
+          when forTrade &&
+              buyMode == 'order' &&
+              owned == null &&
+              (order == null || !order.isFinite || order < 1) =>
+        'Укажите цену ордера на покупку.',
+      _
+          when forTrade &&
+              transport.text.trim().isNotEmpty &&
+              (shipping == null || !shipping.isFinite || shipping < 0) =>
+        'Введите неотрицательную стоимость перевозки.',
+      _ => null,
+    };
+    setState(() => formError = message);
+    return message == null;
+  }
+
+  void calculateTrade() {
+    if (!validate(forTrade: true)) return;
+    setState(
+      () => trade = widget.api.post('trade', {
+        'item': item!.id,
+        'quality': quality,
+        'quantity': int.parse(quantity.text.trim()),
+        'buy_city': buy,
+        'sell_city': sell,
+        'buy_mode': buyMode,
+        'sell_mode': sellMode,
+        if (sellMode == 'list' && listing.text.trim().isNotEmpty)
+          'listing_price': parseAmount(listing.text),
+        if (acquisition.text.trim().isNotEmpty)
+          'acquisition_unit_cost': parseAmount(acquisition.text),
+        if (buyMode == 'order' && acquisition.text.trim().isEmpty)
+          'buy_order_price': parseAmount(orderPrice.text),
+        if (transport.text.trim().isNotEmpty)
+          'transport_cost': parseAmount(transport.text),
+        'premium': premium,
+        'roi_target_pct': target,
+        'max_price_age_days': maxAge,
+      }),
+    );
+  }
+
+  void calculateForecast() {
+    if (!validate(forTrade: false)) return;
+    setState(
+      () => forecast = widget.api.get('forecast', {
+        'item': item!.id,
+        'city': sell,
+        'quality': quality,
+        'position_quantity': int.parse(quantity.text.trim()),
+        'target_price': parseAmount(listing.text),
+      }),
+    );
+  }
+
+  @override
+  void dispose() {
+    quantity.dispose();
+    listing.dispose();
+    acquisition.dispose();
+    orderPrice.dispose();
+    transport.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => PageBody(
+        title: 'Сделки и прогноз',
+        children: [
+          Surface(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                OutlinedButton.icon(
+                  onPressed: () async {
+                    final picked = await pickItem(context, widget.api);
+                    if (mounted && picked != null) change(() => item = picked);
+                  },
+                  icon: item == null
+                      ? const Icon(Icons.search)
+                      : ItemIcon(item!, size: 27),
+                  label: Text(item?.title ?? 'Выбрать предмет'),
+                ),
+                const SizedBox(height: 16),
+                Fields(
+                  minimum: 160,
+                  children: [
+                    Select(
+                      label: 'Рынок закупки',
+                      value: buy,
+                      options: {...cities}..remove('Black Market'),
+                      onChanged: (value) => change(() => buy = value),
+                    ),
+                    Select(
+                      label: 'Рынок продажи',
+                      value: sell,
+                      options: cities,
+                      onChanged: (value) => change(() {
+                        sell = value;
+                        if (sell == 'Black Market') sellMode = 'instant';
+                      }),
+                    ),
+                    Select(
+                      label: 'Качество',
+                      value: quality,
+                      options: qualities,
+                      onChanged: (value) => change(() => quality = value),
+                    ),
+                    NumField(
+                      label: 'Количество',
+                      controller: quantity,
+                      onChanged: (_) => change(() {}),
+                    ),
+                    Select(
+                      label: 'Тип закупки',
+                      value: buyMode,
+                      options: buyModes,
+                      onChanged: (value) => change(() => buyMode = value),
+                    ),
+                    Select<String>(
+                      label: 'Тип продажи',
+                      value: sellMode,
+                      options: sellModes,
+                      onChanged: sell == 'Black Market'
+                          ? null
+                          : (value) => change(() => sellMode = value),
+                    ),
+                    NumField(
+                      label: 'Цена для ордера или прогноза',
+                      controller: listing,
+                      decimal: true,
+                      onChanged: (_) => change(() {}),
+                    ),
+                    NumField(
+                      label: 'Известная цена закупки',
+                      controller: acquisition,
+                      decimal: true,
+                      onChanged: (_) => change(() {}),
+                    ),
+                    if (buyMode == 'order' && acquisition.text.trim().isEmpty)
+                      NumField(
+                        label: 'Цена ордера на покупку',
+                        controller: orderPrice,
+                        decimal: true,
+                        onChanged: (_) => change(() {}),
+                      ),
+                    NumField(
+                      label: 'Стоимость перевозки партии',
+                      controller: transport,
+                      decimal: true,
+                      onChanged: (_) => change(() {}),
+                    ),
+                    Select(
+                      label: 'Цель ROI',
+                      value: target,
+                      options: {for (var n = 30; n <= 40; n++) n: '$n%'},
+                      onChanged: (value) => change(() => target = value),
+                    ),
+                    Select(
+                      label: 'Возраст котировок',
+                      value: maxAge,
+                      options: const {
+                        2: 'До 2 дней',
+                        7: 'До 7 дней',
+                        21: 'До 21 дня',
+                      },
+                      onChanged: (value) => change(() => maxAge = value),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 9),
+                SwitchListTile(
+                  value: premium,
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Premium'),
+                  onChanged: (value) => change(() => premium = value),
+                ),
+                if (formError != null)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child:
+                        Text(formError!, style: const TextStyle(color: coral)),
+                  ),
+                Wrap(
+                  spacing: 10,
+                  runSpacing: 8,
+                  children: [
+                    FilledButton.icon(
+                      onPressed: calculateTrade,
+                      icon: const Icon(Icons.calculate_outlined),
+                      label: const Text('Рассчитать сделку'),
+                    ),
+                    OutlinedButton.icon(
+                      onPressed: calculateForecast,
+                      icon: const Icon(Icons.auto_graph),
+                      label: const Text('Запросить прогноз'),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          if (trade case final result?)
+            Surface(
+              title: 'Расчёт сделки',
+              child: Load(
+                future: result,
+                retry: calculateTrade,
+                builder: (data) {
+                  final profit = number(data['profit']);
+                  final depth = switch (data['depth_status']) {
+                    'full' => 'Доступен весь объём',
+                    'partial' => 'Доступна часть объёма',
+                    'indicative' =>
+                      'Ориентир по котировке · объём не подтверждён',
+                    'unavailable' =>
+                      'Для выбранных условий данных недостаточно',
+                    _ => 'Данных о глубине пока нет',
+                  };
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Text(depth, style: const TextStyle(color: muted)),
+                      const SizedBox(height: 14),
+                      Fields(
+                        minimum: 136,
+                        children: [
+                          Metric(
+                            'Подтверждено, шт.',
+                            amount(data['filled_quantity']),
+                          ),
+                          Metric(
+                            'Учтено в расчёте, шт.',
+                            amount(data['calculated_quantity'] ??
+                                data['quantity']),
+                          ),
+                          Metric('Средняя закупка', amount(data['buy_unit'])),
+                          Metric('Средняя продажа', amount(data['sell_unit'])),
+                          Metric('Затраты', amount(data['cost'])),
+                          Metric('Чистая выручка', amount(data['proceeds'])),
+                          Metric(
+                            'Чистая прибыль',
+                            amount(profit),
+                            tone: movementColor(profit),
+                          ),
+                          Metric(
+                            'ROI',
+                            percent(data['roi_pct']),
+                            tone: data['meets_target'] == true ? mint : gold,
+                          ),
+                        ],
+                      ),
+                    ],
+                  );
+                },
+              ),
+            ),
+          if (forecast case final result?)
+            Surface(
+              title: 'Прогноз продажи',
+              child: Load(
+                future: result,
+                retry: calculateForecast,
+                builder: (data) => ForecastView(data),
+              ),
+            ),
+        ],
+      );
+}
+
+class ForecastView extends StatelessWidget {
+  const ForecastView(this.data, {super.key});
+  final Json data;
+
+  @override
+  Widget build(BuildContext context) {
+    final horizons = objects(data['horizons']);
+    final backtest = object(data['backtest']);
+    final validations = objects(backtest['horizons']);
+    final scenario = object(data['scenario_90d']);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Fields(
+          children: [
+            Metric('Средний оборот в день', amount(data['daily_volume'])),
+            Metric('Размер партии, шт.', amount(data['suggested_batch'])),
+          ],
+        ),
+        if (horizons.every((row) => row['predicted_price'] == null))
+          const Empty('Для прогноза пока недостаточно наблюдений.'),
+        if (backtest['status'] == 'insufficient_evidence' &&
+            horizons.any((row) => row['predicted_price'] != null))
+          const Text('Мало данных для проверки прогноза.',
+              style: TextStyle(color: muted)),
+        for (final horizon in horizons)
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.calendar_today_outlined, size: 18),
+            title: Text(
+              '${amount(horizon['days'])} дн. · '
+              '${horizon['status'] == 'insufficient_evidence' ? 'непроверенный ориентир' : 'цена'} '
+              '${amount(horizon['predicted_price'])}',
+            ),
+            subtitle: Text(
+              'Достижение рыночной цели ${probability(horizon['target_hit_rate'])} · наблюдений ${amount(horizon['samples'])}'
+              '${horizon['status'] == 'insufficient_evidence' ? ' · мало данных' : ''}',
+            ),
+          ),
+        if (validations.isNotEmpty)
+          ExpansionTile(
+            tilePadding: EdgeInsets.zero,
+            title: const Text('Проверка на исторических данных'),
+            children: [
+              for (final row in validations)
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(
+                      '${amount(row['days'])} дн. · покрытие ${probability(row['coverage'])}'),
+                  subtitle: Text([
+                    'Срезов ${amount(row['samples'])} · Сигналов ${amount(row['signal_count'])} · Попаданий ${amount(row['target_hits'])}',
+                    'Средняя абсолютная ошибка, серебро',
+                    'Последняя цена ${amount(object(row['mae'])['last'])} · сезонность ${amount(object(row['mae'])['weekly'])} · сглаживание ${amount(object(row['mae'])['ema'])}',
+                  ].join('\n')),
+                ),
+            ],
+          ),
+        if (scenario.isNotEmpty)
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Сценарий на 90 дней'),
+            subtitle: Text(
+              '${amount(scenario['low'])} / ${amount(scenario['base'] ?? scenario['mid'])} / ${amount(scenario['high'])}',
+            ),
+          ),
+        ListingSchedule(object(data['suggested_schedule'])),
+      ],
+    );
+  }
+}
+
+String probability(Object? value) => value is num ? percent(value * 100) : '—';
+
+class ListingSchedule extends StatelessWidget {
+  const ListingSchedule(this.schedule, {super.key});
+  final Json schedule;
+
+  @override
+  Widget build(BuildContext context) {
+    final slots = objects(schedule['slots']);
+    if (slots.isEmpty) return const SizedBox.shrink();
+    final observed = schedule['basis'] == 'observed_6h';
+    return ExpansionTile(
+      tilePadding: EdgeInsets.zero,
+      title: const Text('График выставления'),
+      subtitle: Text(observed
+          ? 'Окна UTC · дней с наблюдениями ${amount(schedule['covered_days'])} из ${amount(schedule['window_days'])}'
+          : 'Окна UTC · ориентир по суточному обороту'),
+      children: [
+        for (final slot in slots)
+          ListTile(
+            dense: true,
+            contentPadding: EdgeInsets.zero,
+            title: Text(
+                '${hour(slot['start_hour_utc'])}–${hour(slot['end_hour_utc'])} UTC'),
+            trailing: Text('${amount(slot['quantity'])} шт.'),
+          ),
+      ],
+    );
+  }
+
+  String hour(Object? value) =>
+      '${(number(value)?.toInt().toString() ?? '—').padLeft(2, '0')}:00';
+}

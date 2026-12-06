@@ -1,0 +1,281 @@
+import concurrent.futures
+from contextlib import closing
+from datetime import UTC, datetime, timedelta
+import http.client
+import json
+from pathlib import Path
+import sqlite3
+import tempfile
+import threading
+import unittest
+from unittest.mock import patch
+from urllib.error import HTTPError
+
+from api import Application, Config, create_server
+from collector import SCHEMA, collect_intraday, expire, import_catalog, store_depth
+from forecast import revisions
+from market import Market, market_connection, sql_time
+from storage import SCHEMA as EXTENSIONS
+
+NOW = datetime(2026, 12, 6, 12, tzinfo=UTC)
+ITEM = 'T4_ARMOR_PLATE_SET1'
+MATERIAL = 'T4_METALBAR_LEVEL1@1'
+DUMP_ID = 'T4_METALBAR_LEVEL1'
+TOKEN = 'test-token-with-24-characters'
+
+
+def stamp(days):
+    return sql_time(NOW + timedelta(days=days))
+
+
+class ServerTest(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.path = Path(self.temp.name)
+        self.db_path = self.path / 'market.sqlite3'
+        recipe = [{'@amountcrafted': '2', '@silver': '5', '@craftingfocus': '300',
+                   'craftresource': {'@uniquename': MATERIAL, '@count': '4', '@maxreturnamount': '1'}}]
+        with closing(sqlite3.connect(self.db_path)) as db, db:
+            db.executescript(SCHEMA + EXTENSIONS)
+            db.executemany('INSERT INTO catalog VALUES (?,?,?)',
+                           [(ITEM, 'Стальные доспехи', json.dumps(recipe)), (MATERIAL, 'Необычный слиток', None)])
+            db.execute('INSERT INTO item_aliases VALUES (?,?)', (DUMP_ID, MATERIAL))
+            db.execute('INSERT INTO craft_categories VALUES (?,?)', (ITEM, 'plate_armor'))
+            db.executemany('INSERT INTO quotes VALUES (?,?,1,?,?,?,?)', [
+                (ITEM, 'Bridgewatch', 'sell_price_min', stamp(-100), 10, stamp(-100)),
+                (ITEM, 'Bridgewatch', 'sell_price_min', stamp(-99), 11, stamp(-99)),
+                (ITEM, 'Bridgewatch', 'sell_price_min', stamp(-0.2), 100, stamp(-0.1)),
+                (ITEM, 'Martlock', 'buy_price_max', stamp(-0.2), 170, stamp(-0.1)),
+                (ITEM, 'Black Market', 'buy_price_max', stamp(-0.2), 200, stamp(-0.1)),
+            ])
+            for age in range(45, 0, -1):
+                db.execute('INSERT INTO history VALUES (?,?,1,24,?,?,?,?)',
+                           (ITEM, 'Bridgewatch', stamp(-age), 100 + age, 100, stamp(1 - age)))
+            store_depth(db, [
+                dict(item_id=ITEM,city='Bridgewatch',quality=1,buy=[],sell=[
+                    dict(price=100, amount=2, updated_at=stamp(-0.2)),
+                    dict(price=110, amount=4, updated_at=stamp(-0.2))]),
+                dict(item_id=ITEM,city='Martlock',quality=1,sell=[],buy=[
+                    dict(price=170, amount=1, updated_at=stamp(-0.2)),
+                    dict(price=150, amount=2, updated_at=stamp(-0.2))]),
+            ], [ITEM], stamp(-0.1))
+        self.app = Application(Config(self.path, frozenset({'localhost'}), token=TOKEN), clock=lambda: NOW)
+
+    def get(self, resource, **data):
+        return self.app.dispatch('GET', '/v1/' + resource, data)
+
+    def send(self, resource, **data):
+        return self.app.dispatch('POST', '/v1/' + resource, data)
+
+    def test_catalog_alias_and_anchor(self):
+        item = self.get('catalog', q='НЕОБЫЧНЫЙ', tier=4, enchantment=1)['items'][0]
+        self.assertEqual(item['item'], MATERIAL)
+        self.assertEqual(self.get('catalog', craftable=True, limit=1)['items'][0]['item'], ITEM)
+        aliased = self.get('market', item=DUMP_ID, city='Bridgewatch')
+        self.assertEqual(aliased['item'], MATERIAL)
+        with closing(sqlite3.connect(self.db_path)) as db, db:
+            expire(db, NOW)
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM quotes').fetchone()[0], 4)
+        data = self.get('market', item=ITEM, city='Bridgewatch', **{'from': '2026-12-01', 'to': '2026-12-06'})
+        self.assertEqual(data['anchor'][0]['price'], 11)
+        self.assertEqual(len(data['history']), 5)
+        self.assertEqual(data['quotes'][0]['freshness'], 'fresh')
+        self.assertEqual(len(self.get('rankings', city='Bridgewatch')['items']), 1)
+
+    def test_depth_weighting_partial_fill_and_fallback(self):
+        filled = self.send('trade', item=ITEM, buy_city='Bridgewatch', sell_city='Martlock', quantity=4,
+                           premium=True)
+        self.assertEqual(filled['filled_quantity'], 3)
+        self.assertEqual(filled['cost'], 310)
+        self.assertEqual(filled['proceeds'], 451)
+        self.assertEqual(filled['depth_status'], 'partial')
+        result = self.send('trade', item=ITEM, buy_city='Bridgewatch', sell_city='Black Market',
+                           quantity=100)
+        self.assertEqual(result['calculated_quantity'], 1)
+        self.assertEqual(result['filled_quantity'], 0)
+        self.assertEqual(result['depth_status'], 'indicative')
+        with self.assertRaisesRegex(ValueError, 'Black Market'):
+            self.send('trade', item=ITEM, buy_city='Bridgewatch', sell_city='Black Market',
+                      quantity=1, sell_mode='list')
+        routes = self.get('opportunities')['items']
+        self.assertTrue(any(row['depth_status'] == 'full' and row['confirmed_quantity'] == 1 for row in routes))
+
+    def test_craft_return_caps_and_fees(self):
+        result = self.send('craft', item=ITEM, city='Bridgewatch', batches=2, focus=True,
+                           station_fee=50, material_prices={DUMP_ID: 100}, sale_unit_price=500)
+        self.assertEqual(result['ingredients'][0]['expected_return'], 2)
+        self.assertEqual(result['cash_required'], 910)
+        self.assertEqual(result['total_cost'], 710)
+        self.assertEqual(result['output_quantity'], 4)
+        self.assertEqual(result['focus_points_base'], 600)
+        self.assertGreater(result['roi_pct'], 100)
+        self.assertEqual(result['station_fee_entered'], True)
+
+    def test_effective_orderbook_also_works_without_quotes(self):
+        with closing(sqlite3.connect(self.db_path)) as db, db:
+            db.execute('DELETE FROM quotes')
+        routes = self.get('opportunities')['items']
+        self.assertEqual([(r['buy_city'], r['sell_city']) for r in routes], [('Bridgewatch', 'Martlock')])
+        with closing(sqlite3.connect(self.db_path)) as db, db:
+            store_depth(db, [], [ITEM], stamp(0))
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM depth_books').fetchone()[0], 0)
+        self.assertEqual(self.get('opportunities')['items'], [])
+
+    def test_receipt_time_and_revisions(self):
+        with closing(sqlite3.connect(self.db_path)) as db, db:
+            db.execute('UPDATE history SET price=999,received=? WHERE observed=?', (stamp(-1), stamp(-20)))
+        with closing(market_connection(self.db_path)) as db:
+            rows = revisions(Market(db, NOW), ITEM, 'Bridgewatch', 1)
+        day = (NOW - timedelta(days=20)).date()
+        self.assertEqual([entry[2] for entry in rows[day]], [120, 999])
+        result = self.get('forecast', item=ITEM, city='Bridgewatch', target_price=110)
+        self.assertEqual([row['days'] for row in result['horizons']], [7, 14, 30])
+        self.assertGreater(result['backtest']['horizons'][0]['samples'], 0)
+        self.assertEqual(result['suggested_batch'], 10)
+        with closing(sqlite3.connect(self.db_path)) as db, db:
+            db.execute('DELETE FROM history_revisions')
+            db.execute('UPDATE history SET received=?', (stamp(0),))
+            db.execute('DELETE FROM history_revisions')
+        result = self.get('forecast', item=ITEM, city='Bridgewatch')
+        self.assertEqual(result['backtest']['status'], 'insufficient_evidence')
+
+    def test_idempotent_parallel_mutations_and_portfolio(self):
+        args = dict(request_id='first', item=ITEM, city='Bridgewatch', quantity=7, unit_cost=100)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as workers:
+            created = list(workers.map(lambda _: self.send('portfolio', **args), range(8)))
+        self.assertEqual(len({row['id'] for row in created}), 1)
+        items = self.get('portfolio')['items']
+        self.assertEqual(len(items), 1)
+        self.assertIsNotNone(items[0]['recommendation'])
+        position = items[0]['id']
+        close = dict(request_id='partial', id=position, quantity=3, exit_unit_price=200)
+        first = self.send('portfolio/close', **close)
+        self.assertEqual(self.send('portfolio/close', **close), first)
+        self.assertEqual(first['parent_id'], position)
+        self.assertEqual(self.get('portfolio')['items'][0]['quantity'], 4)
+        with self.assertRaisesRegex(ValueError, 'different operation or payload'):
+            self.send('portfolio/close', **{**close, 'quantity': 2})
+
+    def test_portfolio_threshold_and_hold_decision(self):
+        self.send('portfolio', request_id='initial', item=ITEM, city='Bridgewatch', quantity=1, unit_cost=100)
+        with closing(sqlite3.connect(self.db_path)) as db, db:
+            db.execute("DELETE FROM quotes WHERE city='Black Market'")
+            db.execute("UPDATE depth_books SET body=? WHERE city='Martlock'",
+                       (json.dumps(dict(sell=[], buy=[dict(price=150, amount=2, updated_at=stamp(-0.1))])),))
+        self.assertEqual(self.get('portfolio')['items'][0]['recommendation']['decision'], 'target_met')
+        candidate = self.get('portfolio', roi_target_pct=40)['items'][0]['recommendation']
+        self.assertEqual(candidate['decision'], 'below_target')
+        position = self.send('portfolio', request_id='high', item=ITEM, city='Bridgewatch', quantity=1, unit_cost=200)
+        by_id = {row['id']: row for row in self.get('portfolio')['items']}
+        self.assertEqual(by_id[position['id']]['recommendation']['decision'], 'hold')
+
+    def test_zero_volume_observations_keep_coverage(self):
+        with closing(sqlite3.connect(self.db_path)) as db, db:
+            db.execute('UPDATE history SET volume=0,price=0 WHERE observed>=?', (stamp(-14),))
+        forecast = self.get('forecast', item=ITEM, city='Bridgewatch')
+        self.assertEqual(forecast['daily_volume'], 0)
+        self.assertEqual(forecast['recent_coverage'], 1)
+        self.assertIsNone(forecast['suggested_batch'])
+        self.assertTrue(all(entry['coverage'] <= 1 for entry in forecast['backtest']['horizons']))
+
+    def test_intraday_empirical_profile_and_daily_heuristic(self):
+        forecast = self.get('forecast', item=ITEM, city='Bridgewatch')
+        heuristic = forecast['suggested_schedule']
+        self.assertEqual(heuristic['basis'], 'equal_split_heuristic')
+        self.assertEqual(sum(slot['quantity'] for slot in heuristic['slots']), 10)
+        self.assertEqual({slot['volume_share'] for slot in heuristic['slots']}, {None})
+        with closing(sqlite3.connect(self.db_path)) as db, db:
+            for days in range(1, 6):
+                start = NOW.replace(hour=0) - timedelta(days=days)
+                for end, volume in ((6, 10), (12, 20), (18, 30), (24, 40)):
+                    db.execute('INSERT INTO history VALUES (?,?,1,6,?,150,?,?)',
+                               (ITEM, 'Bridgewatch', sql_time(start + timedelta(hours=end)), volume, stamp(0)))
+        forecast = self.get('forecast', item=ITEM, city='Bridgewatch')
+        schedule = forecast['suggested_schedule']
+        self.assertEqual(schedule['basis'], 'observed_6h')
+        self.assertEqual(schedule['covered_days'], 5)
+        self.assertEqual([slot['quantity'] for slot in schedule['slots']], [1, 2, 3, 4])
+        self.assertEqual([slot['start_hour_utc'] for slot in schedule['slots']], [0, 6, 12, 18])
+        self.assertEqual(forecast['daily_volume'], 100)
+
+    def test_intraday_cursor_is_independent_and_retries(self):
+        response = [dict(item_id=ITEM, location='Bridgewatch', quality=1, data=[
+            dict(timestamp='2026-12-06T00:00:00', avg_price=140, item_count=20)])]
+        with closing(sqlite3.connect(self.db_path)) as db, patch('collector.time.sleep'):
+            with db:
+                db.execute("INSERT INTO collector_state VALUES ('cursor','15')")
+            unavailable = HTTPError('https://example.test', 404, 'Not found', None, None)
+            with patch('collector.fetch', side_effect=unavailable):
+                self.assertEqual(collect_intraday(db, [(ITEM,)], NOW, 1), (0, 0, 0, 'HTTP 404'))
+            with patch('collector.fetch', return_value=(response, 55)) as source:
+                self.assertEqual(collect_intraday(db, [(ITEM,)], NOW, 1), (1, 55, 1, 'ok'))
+                self.assertEqual(source.call_args.args[1]['time-scale'], 6)
+            self.assertEqual(db.execute("SELECT value FROM collector_state WHERE key='cursor'").fetchone(), ('15',))
+            self.assertEqual(db.execute('SELECT volume FROM history WHERE hours=6').fetchone(), (20,))
+
+    def test_closed_portfolio_filter_is_applied_before_pagination(self):
+        for index in range(3):
+            result = self.send('portfolio', request_id=f'open-{index}', item=ITEM, city='Bridgewatch',
+                               quantity=1, unit_cost=100)
+            if index == 2:
+                self.send('portfolio/close', request_id='close-one', id=result['id'], exit_unit_price=200)
+        self.assertIsNone(self.get('portfolio', limit=1)['items'][0]['closed_at'])
+        self.assertEqual(self.get('portfolio', state='open', limit=1)['total'], 2)
+        closed = self.get('portfolio', state='closed', limit=1)
+        self.assertEqual(closed['total'], 1)
+        self.assertEqual(closed['items'][0]['id'], result['id'])
+
+    def test_http_auth_cors_and_json(self):
+        with create_server(self.app, '127.0.0.1', 0) as server:
+            thread = threading.Thread(target=server.serve_forever)
+            thread.start()
+
+            def request(method, path, headers=None, body=None):
+                with closing(http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=5)) as conn:
+                    conn.request(method, path, body=body, headers={'Host':'localhost', **(headers or {})})
+                    response = conn.getresponse()
+                    return response.status, json.loads(response.read())
+
+            try:
+                self.assertEqual(request('GET', '/health')[0], 200)
+                self.assertEqual(request('GET', '/v1/status')[0], 401)
+                headers = {'Authorization': 'Bearer ' + TOKEN}
+                self.assertEqual(request('GET', '/v1/status', headers)[1]['depth_count'], 4)
+                self.assertEqual(request('GET', '/v1/status', {**headers, 'Host':'untrusted'})[0], 403)
+                self.assertEqual(request('POST', '/v1/portfolio', {**headers,'Origin':'https://untrusted.test'}, '{}')[0], 403)
+                self.assertEqual(request('POST', '/v1/portfolio', headers, '{}')[0], 415)
+                self.assertEqual(request('POST', '/v1/portfolio', {**headers,'Content-Type':'application/json'}, '{"item":NaN}')[0], 400)
+            finally:
+                server.shutdown()
+                thread.join()
+
+    def test_catalog_migration_canonicalizes_recipes(self):
+        source = {'items': {'equipmentitem': [{'@uniquename': ITEM, '@craftingcategory': 'plate_armor',
+                                               'craftingrequirements': {'craftresource': {'@uniquename': DUMP_ID}}}],
+                           'simpleitem': [{'@uniquename': DUMP_ID, '@shopcategory': 'crafting'}]}}
+        names = [{'UniqueName': MATERIAL, 'LocalizedNames': {'RU-RU': 'Слиток'}}]
+        (self.path / 'items.json').write_text(json.dumps(source), encoding='utf-8')
+        (self.path / 'names.json').write_text(json.dumps(names), encoding='utf-8')
+        with closing(sqlite3.connect(self.db_path)) as db, db:
+            db.executemany('INSERT INTO history VALUES (?,?,1,24,?,?,?,?)', [
+                (DUMP_ID, 'Bridgewatch', stamp(-2), 110, 5, stamp(-0.5)),
+                (MATERIAL, 'Bridgewatch', stamp(-2), 100, 4, stamp(-1)),
+            ])
+            db.execute('INSERT INTO quotes VALUES (?,?,1,?,?,?,?)',
+                       (DUMP_ID, 'Bridgewatch', 'sell_price_min', stamp(-1), 200, stamp(-0.5)))
+        with closing(sqlite3.connect(self.db_path)) as db:
+            import_catalog(db, self.path)
+            import_catalog(db, self.path)
+            self.assertEqual(db.execute('SELECT price FROM history WHERE item=?', (MATERIAL,)).fetchone()[0], 110)
+            self.assertEqual(db.execute('SELECT price FROM quotes WHERE item=?', (MATERIAL,)).fetchone()[0], 200)
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM history WHERE item=?', (DUMP_ID,)).fetchone()[0], 0)
+            prior = db.execute('SELECT DISTINCT price FROM history_revisions WHERE item=? ORDER BY price', (MATERIAL,))
+            self.assertEqual([row[0] for row in prior], [100, 110])
+        found = self.get('catalog', q='слиток')['items']
+        self.assertEqual([row['item'] for row in found], [MATERIAL])
+        self.assertEqual(found[0]['category'], 'crafting')
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -1,0 +1,35 @@
+# Albion Market Assistant
+
+The application supports a single owner trading and crafting on Albion Asia. A Python collector maintains a shared market database, the HTTP server exposes that data and stores personal positions, and Flutter uses the same API on Android, iOS, Windows and Web. Market data comes from the community Albion Online Data Project and is bounded by its coverage and timestamps. The application produces estimates and leaves order execution to the owner.
+
+## Ownership and lifecycle
+
+| Owner | Responsibility |
+| --- | --- |
+| `server/collector.py` | Import game catalog manifests, ingest Asia market batches and bonus data, retain UTC observations, checkpoint collection and append cycle metrics. Run one collector on a six-hour schedule. |
+| `server/storage.py` | Define additive market storage, canonical item IDs and variant metadata shared across the collector and API. |
+| `server/api.py`, `server/portfolio.py` | Serve `/v1` and the optional Web build. Read market SQLite and own idempotent writes to the portfolio database. |
+| `server/market.py`, `server/crafting.py`, `server/forecast.py` | Own market queries, depth and fee calculations, crafting estimates, and forecasting. |
+| `client/lib/` | Configure the API address, render user-facing views and send the same request shapes on each Flutter target. Private settings live on the device. |
+| `scripts/` | Prepare local icon assets and create or restore verified snapshots independent of the server process. |
+
+## Runtime contracts
+
+- Run with Python 3.12 or newer and the standard library. Use `--runtime` to point both Python processes to one external data directory. The collector owns `market.sqlite3` in WAL mode. The API opens the market database read-only and owns `portfolio.sqlite3`. The external runtime also holds `items.json`, `names.json` and `metrics.jsonl`.
+- Use the item ID, city, quality and order side as market keys. Each record separates observation and reception times. Preserve missing observations. Historical retention is three calendar months, with the latest older quote per key retained for reference. Measurements and client freshness indicators should derive from the returned source dates.
+- Use `127.0.0.1:8766` for local access. `/health` is a simple liveness probe. `/v1/status`, the market read endpoints and the portfolio share the API configuration and auth rules. The Flutter build accepts `ALBION_API_URL` as a Dart define. Web uses its serving origin when the define is absent.
+- API clients send `Authorization: Bearer <token>` when the owner configures `ALBION_API_TOKEN`. Use TLS and an authorized network arrangement for any nonloopback access. Restrict allowed hosts/origins to the deployment values, or serve Web from the API origin.
+- Item icons resolve from `client/assets/albion/<item-id>.png`, with a category icon when the PNG is absent. Generated images stay in private builds. The Flutter SDK version and revision used by CI are pinned in the workflow.
+- Runtime snapshots capture each SQLite database through the backup API, then record SHA-256 digests, row counts, collector checkpoint and latest market timestamps. Stop the old writers for the final migration cutover to freeze both databases at the same operational boundary.
+
+## Source map and verification
+
+| Work | Source and verification |
+| --- | --- |
+| Ingestion, retention or catalog | [Collector](server/collector.py), [storage](server/storage.py), [Windows measurements](docs/windows-benchmark.md) |
+| API, access or portfolio | [HTTP entry point](server/api.py), [portfolio](server/portfolio.py), then Python tests from `server/` |
+| Market and calculations | [Queries and trades](server/market.py), [crafting](server/crafting.py), [forecasting](server/forecast.py) |
+| Flutter behavior | [Application entry point](client/lib/main.dart), [API client](client/lib/api.dart), then `flutter analyze` and `flutter test` from `client/` |
+| Runtime transfer and local assets | [Operations runbook](docs/runbook.md), [snapshot tool](scripts/runtime.py), [icon preparation](scripts/prepare_icons.py), `python -X utf8 -m unittest discover -s scripts -v` |
+| Platform checks | [CI workflow](.github/workflows/build.yml), [operations runbook](docs/runbook.md) |
+| Scope, acceptance goals and open questions | [Implementation plan](docs/implementation-plan.md) |

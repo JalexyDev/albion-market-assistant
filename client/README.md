@@ -1,10 +1,13 @@
-# Клиент
+# Flutter-клиент
 
-Заготовка общего кода для iOS, Android, Windows и Web. Платформенные оболочки, адаптивные экраны, подключение к API и проверка сборок входят в [план](../docs/implementation-plan.md). Исходный код приложения в `lib/`.
+Общий интерфейс для iOS, Android, Windows и Web. Исходный код приложения находится в `lib/`. Платформенные оболочки входят в репозиторий. CI использует Flutter 3.50.2.
 
-Для локальной генерации платформенных оболочек из каталога `client`:
+Выполните из каталога `client`.
 
 ```sh
-flutter create --project-name albion_market_assistant --platforms=android,ios,windows,web .
 flutter pub get
+flutter analyze
+flutter test
 ```
+
+Для запуска с устройством или симулятором используйте `flutter run -d <идентификатор>`. Для Web выполните `flutter build web` и передайте путь к сборке API через `--web-root`. Параметры подключения, команды платформенных сборок и подготовка иконок описаны в [инструкции по запуску](../docs/runbook.md#клиент).

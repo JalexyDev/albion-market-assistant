@@ -1,0 +1,88 @@
+name: Test and build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  python:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - run: python -X utf8 -m compileall -q server scripts
+      - run: python -X utf8 -m unittest discover -s server -v
+      - run: python -X utf8 -m unittest discover -s scripts -v
+
+  flutter:
+    name: Flutter (${{ matrix.platform }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: android
+            runner: ubuntu-24.04
+            command: build apk --debug
+            output: client/build/app/outputs/flutter-apk/app-debug.apk
+          - platform: ios-simulator
+            runner: macos-26
+            command: build ios --simulator --no-codesign
+            output: client/build/ios/Runner-simulator.tar.gz
+          - platform: windows
+            runner: windows-2025
+            command: build windows --release
+            output: client/build/windows/x64/runner/Release/
+          - platform: web
+            runner: ubuntu-24.04
+            command: build web --release --no-web-resources-cdn
+            output: client/build/web/
+    env:
+      FLUTTER_VERSION: '3.50.2'
+      FLUTTER_REVISION: 7ba05ddf9b7af365a5d690bd7c42718d74a17a75
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        if: matrix.platform == 'android'
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Install Flutter SDK
+        shell: pwsh
+        run: |
+          $sdk = Join-Path $env:RUNNER_TEMP flutter
+          git -c core.longpaths=true clone --branch $env:FLUTTER_VERSION --depth 1 https://github.com/flutter/flutter.git $sdk
+          if ((git -C $sdk rev-parse HEAD) -ne $env:FLUTTER_REVISION) { throw 'Unexpected Flutter revision' }
+          Join-Path $sdk bin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+      - run: flutter --version
+      - run: flutter pub get
+        working-directory: client
+      - run: flutter analyze --no-fatal-infos
+        if: matrix.platform == 'web'
+        working-directory: client
+      - run: flutter test
+        if: matrix.platform == 'web'
+        working-directory: client
+      - run: flutter ${{ matrix.command }}
+        working-directory: client
+      - name: Package iOS simulator app
+        if: matrix.platform == 'ios-simulator'
+        run: tar -C build/ios/iphonesimulator -czf "$PWD/build/ios/Runner-simulator.tar.gz" Runner.app
+        working-directory: client
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.platform }}
+          path: ${{ matrix.output }}
+          if-no-files-found: error

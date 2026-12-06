@@ -2,8 +2,10 @@ __pycache__/
 *.py[cod]
 *.sqlite3*
 *.jsonl
+*.iml
 .env
 /runtime/
 /client/.dart_tool/
 /client/build/
-/client/assets/albion/
+/client/assets/albion/*
+!/client/assets/albion/.gitkeep
