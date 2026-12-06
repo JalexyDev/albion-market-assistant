@@ -7,6 +7,7 @@ class TradeSelection {
   const TradeSelection({
     required this.item,
     this.buyCity,
+    this.buyMode,
     this.sellCity,
     this.sellMode,
     this.quality,
@@ -14,10 +15,12 @@ class TradeSelection {
     this.acquisition,
     this.premium,
     this.roiTarget,
+    this.maxAge,
   });
 
   final MarketItem item;
   final String? buyCity;
+  final String? buyMode;
   final String? sellCity;
   final String? sellMode;
   final int? quality;
@@ -25,6 +28,7 @@ class TradeSelection {
   final num? acquisition;
   final bool? premium;
   final int? roiTarget;
+  final int? maxAge;
 }
 
 class TradesScreen extends StatefulWidget {
@@ -50,7 +54,7 @@ class _TradesScreenState extends State<TradesScreen> {
   int quality = 1;
   int target = 30;
   int maxAge = 2;
-  bool premium = true;
+  bool premium = false;
   Future<Json>? trade;
   Future<Json>? forecast;
   String? formError;
@@ -71,15 +75,18 @@ class _TradesScreenState extends State<TradesScreen> {
     final selection = widget.selection;
     if (selection == null) return;
     item = selection.item;
-    buy = selection.buyCity ?? 'Bridgewatch';
+    buy = selection.buyCity == 'Black Market'
+        ? 'Bridgewatch'
+        : selection.buyCity ?? 'Bridgewatch';
     sell = selection.sellCity ?? 'Martlock';
     sellMode =
         sell == 'Black Market' ? 'instant' : selection.sellMode ?? 'instant';
-    buyMode = 'instant';
+    buyMode = selection.buyMode ?? 'instant';
     quality = selection.quality ?? 1;
     quantity.text = (selection.quantity ?? 1).toString();
     premium = selection.premium ?? premium;
     target = selection.roiTarget ?? target;
+    maxAge = selection.maxAge ?? maxAge;
     acquisition.text = selection.acquisition?.toString() ?? '';
     listing.clear();
     orderPrice.clear();
@@ -104,9 +111,10 @@ class _TradesScreenState extends State<TradesScreen> {
     final owned = parseAmount(acquisition.text);
     final order = parseAmount(orderPrice.text);
     final shipping = parseAmount(transport.text);
-    final message = switch ((item == null, count == null || count <= 0)) {
+    final message =
+        switch ((item == null, count == null || count < 1 || count > 1000000)) {
       (true, _) => 'Выберите предмет.',
-      (_, true) => 'Введите целое количество больше нуля.',
+      (_, true) => 'Введите целое количество от 1 до 1 000 000.',
       _
           when listing.text.trim().isNotEmpty &&
               (listed == null || !listed.isFinite || listed <= 0) =>
@@ -334,6 +342,8 @@ class _TradesScreenState extends State<TradesScreen> {
                       : data['filled_quantity'];
                   final listing = number(data['estimated_daily_listing_limit']);
                   final requested = number(data['quantity']);
+                  final calculated =
+                      number(data['calculated_quantity']) ?? requested;
                   final exceedsListingEstimate = sellMode == 'list' &&
                       listing != null &&
                       requested != null &&
@@ -343,8 +353,7 @@ class _TradesScreenState extends State<TradesScreen> {
                   final depth = switch (data['depth_status']) {
                     'full' => 'Доступен весь объём',
                     'partial' => 'Доступна часть объёма',
-                    'indicative' =>
-                      'Ориентир по котировке · объём не подтверждён',
+                    'indicative' => _indicativeTradeDescription(data),
                     'unavailable' =>
                       'Для выбранных условий данных недостаточно',
                     _ => 'Данных о глубине пока нет',
@@ -358,8 +367,8 @@ class _TradesScreenState extends State<TradesScreen> {
                         minimum: 136,
                         children: [
                           if (sellMode == 'instant')
-                            Metric(
-                                'Мгновенно по стакану, шт.', amount(confirmed)),
+                            Metric('Подтверждено для расчёта, шт.',
+                                amount(confirmed)),
                           if (sell != 'Black Market')
                             Metric('Оценка выставления, шт./день',
                                 amount(listing)),
@@ -375,9 +384,10 @@ class _TradesScreenState extends State<TradesScreen> {
                                     : '${amount(volumeDays)} из ${amount(volumeWindow)}'),
                           Metric(
                             'Учтено в расчёте, шт.',
-                            amount(data['calculated_quantity'] ??
-                                data['quantity']),
+                            amount(calculated),
                           ),
+                          if (requested != null && requested != calculated)
+                            Metric('Запрошено, шт.', amount(requested)),
                           Metric('Средняя закупка', amount(data['buy_unit'])),
                           Metric('Средняя продажа', amount(data['sell_unit'])),
                           Metric('Затраты', amount(data['cost'])),
@@ -432,6 +442,20 @@ class _TradesScreenState extends State<TradesScreen> {
             ),
         ],
       );
+}
+
+String _indicativeTradeDescription(Json data) {
+  final sources = {data['buy_source'], data['sell_source']};
+  final known = sources.every(
+    const {'quote', 'planned', 'orderbook', 'entered'}.contains,
+  );
+  final basis =
+      switch ((known, sources.contains('quote'), sources.contains('planned'))) {
+    (true, true, false) => 'Ориентир по котировке',
+    (true, false, true) => 'Ориентир по плановой цене',
+    _ => 'Ориентировочный расчёт',
+  };
+  return '$basis · объём не подтверждён';
 }
 
 class ForecastView extends StatelessWidget {

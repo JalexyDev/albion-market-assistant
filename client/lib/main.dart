@@ -48,7 +48,8 @@ const digits = [
 ];
 
 class MarketShell extends StatefulWidget {
-  const MarketShell({super.key});
+  const MarketShell({super.key, this.initialApi});
+  final MarketApi? initialApi;
 
   @override
   State<MarketShell> createState() => _MarketShellState();
@@ -59,14 +60,15 @@ class _MarketShellState extends State<MarketShell> {
   int destination = 0;
   final visited = {0};
   var catalogKey = GlobalKey<CatalogScreenState>();
-  MarketItem? catalogItem;
+  CatalogSelection? catalogSelection;
   TradeSelection? tradeSelection;
   MarketItem? craftItem;
 
   @override
   void initState() {
     super.initState();
-    open();
+    api = widget.initialApi;
+    if (api == null) open();
   }
 
   Future<void> open() async {
@@ -86,8 +88,8 @@ class _MarketShellState extends State<MarketShell> {
         visited.add(index);
       });
 
-  void openCatalog(MarketItem item) => setState(() {
-        catalogItem = item;
+  void openCatalog(CatalogSelection selection) => setState(() {
+        catalogSelection = selection;
         destination = 1;
         visited.add(1);
       });
@@ -126,7 +128,7 @@ class _MarketShellState extends State<MarketShell> {
     setState(() {
       api = MarketApi(endpoint, token: token);
       catalogKey = GlobalKey<CatalogScreenState>();
-      catalogItem = null;
+      catalogSelection = null;
       tradeSelection = null;
       craftItem = null;
     });
@@ -156,8 +158,8 @@ class _MarketShellState extends State<MarketShell> {
       1 => CatalogScreen(
           key: catalogKey,
           api: api,
-          initialItem: catalogItem,
-          onTrade: (item) => openTrade(TradeSelection(item: item)),
+          initialSelection: catalogSelection,
+          onTrade: openTrade,
           onCraft: openCraft,
         ),
       2 => TradesScreen(api: api, selection: tradeSelection),

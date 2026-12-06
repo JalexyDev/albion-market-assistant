@@ -99,7 +99,8 @@ class ServerTest(unittest.TestCase):
             self.send('trade', item=ITEM, buy_city='Bridgewatch', sell_city='Black Market',
                       quantity=1, sell_mode='list')
         routes = self.get('opportunities')['items']
-        self.assertTrue(any(row['depth_status'] == 'full' and row['confirmed_quantity'] == 1 for row in routes))
+        self.assertTrue(any(row['depth_status'] == 'full' and row['confirmed_quantity'] == 3
+                            and row['calculated_quantity'] == 1 for row in routes))
 
     def test_craft_return_caps_and_fees(self):
         result = self.send('craft', item=ITEM, city='Bridgewatch', batches=2, focus=True,

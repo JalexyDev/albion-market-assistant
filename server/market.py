@@ -1,4 +1,5 @@
 """Read models, validation and trades for the local Albion Asia assistant."""
+from dataclasses import dataclass, field as dataclass_field
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal, ROUND_CEILING
 from itertools import groupby
@@ -157,6 +158,41 @@ def completed_daily_volumes(rows, now):
     return days
 
 
+def listing_summary(rows, city, now):
+    days = completed_daily_volumes(rows, now)
+    daily = median(days.values()) if days else None
+    limit = None
+    if city != 'Black Market' and len(days) >= 4:
+        limit = math.floor(daily * LISTING_PARTICIPATION)
+    return dict(estimated_daily_listing_limit=limit, typical_daily_volume=daily,
+                recent_volume_days=len(days), recent_volume_window_days=ACTIVITY_DAYS)
+
+
+def volume_weighted_median(buckets, partition):
+    prices = sorted((row['price'], row['volume']) for bucket in partition for row in buckets[bucket])
+    total = sum(volume for _, volume in prices)
+    cumulative = 0
+    for index, (price, volume) in enumerate(prices):
+        cumulative += volume
+        if 2 * cumulative > total:
+            return price
+        if 2 * cumulative == total:
+            return (price + prices[index + 1][0]) / 2
+
+
+def unsupported_extreme(buckets, partition, endpoint, counterpart):
+    direction = endpoint - counterpart
+    if not direction:
+        return False
+    # A single extreme bucket needs other observations to support the movement direction.
+    for bucket in partition:
+        others = (row['price'] for other, rows in buckets.items() if other != bucket for row in rows)
+        if all((endpoint - price) * direction > 0 for price in others):
+            remaining = volume_weighted_median(buckets, [other for other in partition if other != bucket])
+            return (remaining - counterpart) * direction <= 0
+    return False
+
+
 def summarize(rows, hours, short):
     volume = sum(row['volume'] for row in rows)
     weighted = sum(row['price'] * row['volume'] for row in rows) / volume if volume else None
@@ -167,12 +203,12 @@ def summarize(rows, hours, short):
         if hours == 6:
             timestamp -= timedelta(microseconds=1)
         bucket = timestamp.date().toordinal() * (24 // hours) + timestamp.hour // hours
-        buckets.setdefault(bucket, []).append(row['price'])
+        buckets.setdefault(bucket, []).append(row)
     # Floor prints remain visible but do not support movement against non-floor prices.
-    prices = {bucket: median(values) for bucket, values in buckets.items()}
-    usable = prices
+    prices = {bucket: median(row['price'] for row in values) for bucket, values in buckets.items()}
+    usable = buckets
     if prices and median(prices.values()) >= FLOOR_REFERENCE_PRICE:
-        usable = {bucket: price for bucket, price in prices.items() if price > PRICE_FLOOR}
+        usable = {bucket: buckets[bucket] for bucket, price in prices.items() if price > PRICE_FLOOR}
     changes = dict(change_pct=None, raw_change_pct=raw_change, change_status='insufficient_history',
                    deviation_pct=pct(rows[-1]['price'], weighted) if rows else None,
                    history_point_count=len(rows), volume=volume, weighted_avg=weighted,
@@ -181,13 +217,16 @@ def summarize(rows, hours, short):
         return changes
     first, last = min(prices), max(prices)
     width = min(3, (last - first + 1) // 2)
-    early = [usable[bucket] for bucket in range(first, first + width) if bucket in usable]
-    late = [usable[bucket] for bucket in range(last - width + 1, last + 1) if bucket in usable]
+    early = [bucket for bucket in range(first, first + width) if bucket in usable]
+    late = [bucket for bucket in range(last - width + 1, last + 1) if bucket in usable]
     changes.update(early_bucket_count=len(early), late_bucket_count=len(late))
     enough = hours == 6 and len(usable) >= 4 if short else len(usable) >= 6
     if enough and len(early) >= 2 and len(late) >= 2:
-        baseline, recent = median(early), median(late)
-        changes.update(change_pct=pct(recent, baseline), change_status='supported')
+        baseline = volume_weighted_median(usable, early)
+        recent = volume_weighted_median(usable, late)
+        if not (unsupported_extreme(usable, early, baseline, recent) or
+                unsupported_extreme(usable, late, recent, baseline)):
+            changes.update(change_pct=pct(recent, baseline), change_status='supported')
     return changes
 
 
@@ -292,13 +331,7 @@ class Market:
             (item, city, qual, sql_time(self.now - timedelta(days=ACTIVITY_DAYS + 1)), sql_time(self.now))))
 
     def listing_activity(self, item, city, qual):
-        days = completed_daily_volumes(self.volumes(item, city, qual), self.now)
-        daily = median(days.values()) if days else None
-        limit = None
-        if city != 'Black Market' and len(days) >= 4:
-            limit = math.floor(daily * LISTING_PARTICIPATION)
-        return dict(estimated_daily_listing_limit=limit, typical_daily_volume=daily,
-                    recent_volume_days=len(days), recent_volume_window_days=ACTIVITY_DAYS)
+        return listing_summary(self.volumes(item, city, qual), city, self.now)
 
     def latest_quote(self, item, city, qual, side, max_age=2):
         since = max(self.cutoff, sql_time(self.now - timedelta(days=max_age)))
@@ -387,11 +420,13 @@ class Market:
         short = utc(end) - utc(start) <= timedelta(days=1)
         window, window_parameters = history_window(start, end, short)
         observations = {row['item']: row for row in self.db.execute('''SELECT q.item,c.name_ru,
+            c.recipe IS NOT NULL AND c.recipe<>'' AS craftable,
             COUNT(DISTINCT q.observed) AS count,MAX(q.observed) AS observed FROM quotes q
             JOIN catalog c USING(item) WHERE q.city=? AND q.quality=? AND q.observed>=? AND q.observed<?
             GROUP BY q.item''', (city, qual, start, end))}
         # Stream in primary-key order to keep working memory proportional to the output.
-        rows = self.db.execute(f'''SELECT h.item,c.name_ru,h.price,h.volume,h.observed,h.hours FROM history h
+        rows = self.db.execute(f'''SELECT h.item,c.name_ru,c.recipe IS NOT NULL AND c.recipe<>'' AS craftable,
+             h.price,h.volume,h.observed,h.hours FROM history h
              JOIN catalog c USING(item) WHERE h.city=? AND h.quality=? AND {window}
              AND h.price>0 AND h.volume>0 ORDER BY h.item,h.hours,h.observed''',
              (city, qual, *window_parameters))
@@ -405,7 +440,8 @@ class Market:
             age = freshness(observed, self.now)
             if age == 'stale' and not include_stale:
                 continue
-            result = dict(item=item, name_ru=values[0]['name_ru'], city=city, quality=qual,
+            result = dict(item=item, name_ru=values[0]['name_ru'], craftable=bool(values[0]['craftable']),
+                          city=city, quality=qual,
                           price_observation_count=quotes['count'] if quotes else 0,
                           observed_at=iso(observed), freshness=age, granularity_hours=granularity,
                           **summarize(values, granularity, short))
@@ -415,7 +451,8 @@ class Market:
             for item, quotes in observations.items():
                 age = freshness(quotes['observed'], self.now)
                 if include_stale or age != 'stale':
-                    items.append(dict(item=item, name_ru=quotes['name_ru'], city=city, quality=qual,
+                    items.append(dict(item=item, name_ru=quotes['name_ru'], craftable=bool(quotes['craftable']),
+                                      city=city, quality=qual,
                                       observed_at=iso(quotes['observed']), freshness=age, granularity_hours=None,
                                       price_observation_count=quotes['count'], **summarize([], 24, short)))
         items.sort(key=lambda row: (row[sort] * (-1 if order == 'desc' else 1), row['item']))
@@ -435,62 +472,51 @@ class Market:
         fees = fee_policy(data)
         entered = 'acquisition_unit_cost' in data and data['acquisition_unit_cost'] is not None
         if entered:
-            buy_levels = [(number(data, 'acquisition_unit_cost', low=1), qty)]
-            buy_source = 'entered'
+            buy = ExecutionSide([(number(data, 'acquisition_unit_cost', low=1), qty)], 'entered')
         elif buy_mode == 'order':
-            buy_levels = [(number(data, 'buy_order_price', low=1), qty)] if 'buy_order_price' in data else []
-            buy_source = 'planned'
+            levels = [(number(data, 'buy_order_price', low=1), qty)] if 'buy_order_price' in data else []
+            buy = ExecutionSide(levels, 'planned')
         else:
-            buy_levels, buy_source = self.execution_side(item, buy_city, qual, 'sell', age)
+            buy = self.execution_side(item, buy_city, qual, 'sell', age)
         if sell_mode == 'list':
             if 'listing_price' in data and data['listing_price'] is not None:
-                sell_levels = [(number(data, 'listing_price', low=1), qty)]
-                sell_source = 'planned'
+                sell = ExecutionSide([(number(data, 'listing_price', low=1), qty)], 'planned')
             else:
                 quote = self.latest_quote(item, sell_city, qual, SELL, age)
-                sell_levels = [(quote['price'], qty)] if quote else []
-                sell_source = 'planned' if quote else 'unavailable'
+                sell = ExecutionSide([(quote['price'], qty)], 'planned') if quote else ExecutionSide([], 'unavailable')
         else:
-            sell_levels, sell_source = self.execution_side(item, sell_city, qual, 'buy', age)
-        buy_fill = min(qty, sum(level[1] for level in buy_levels))
-        sell_fill = min(qty, sum(level[1] for level in sell_levels))
-        matched = min(buy_fill, sell_fill)
-        gross_cost = fill(buy_levels, matched)
-        gross_sale = fill(sell_levels, matched)
-        buy_setup = charge(gross_cost, fees['setup']) if buy_mode == 'order' and not entered else 0
-        sell_setup = charge(gross_sale, fees['setup']) if sell_mode == 'list' else 0
-        sale_tax = charge(gross_sale, fees['tax'])
-        logistics = number(data, 'transport_cost', 0) if matched else 0
-        cost = gross_cost + buy_setup + logistics if matched else None
-        proceeds = gross_sale - sell_setup - sale_tax if matched else None
-        profit = proceeds - cost if matched else None
-        roi = pct(proceeds, cost) if matched else None
-        known = matched if buy_source not in ('quote', 'planned') and sell_source not in ('quote', 'planned') else 0
-        estimated = ('quote' in (buy_source, sell_source) or 'planned' in (buy_source, sell_source))
-        status = ('unavailable' if not matched else 'indicative' if estimated else
-                  'full' if matched == qty else 'partial')
-        return dict(quantity=qty, filled_quantity=known, calculated_quantity=matched, buy_depth=buy_fill if buy_source == 'orderbook' else None,
-                    sell_depth=sell_fill if sell_source == 'orderbook' else None, buy_source=buy_source,
-                    sell_source=sell_source, buy_unit=gross_cost / matched if matched else None,
-                    sell_unit=gross_sale / matched if matched else None, cost=cost, proceeds=proceeds, profit=profit,
-                    roi_pct=roi, meets_target=bool(matched == qty and roi is not None and roi >= target),
-                    confirmed_quantity=known if sell_source == 'orderbook' and buy_source in ('orderbook', 'entered') else None,
-                    depth_status=status, fees=dict(buy_setup=buy_setup, sell_setup=sell_setup, sale_tax=sale_tax,
-                                                  setup_pct=float(fees['setup'] * 100), sales_tax_pct=float(fees['tax'] * 100),
-                                                  rules_version='albion-fees-v1'),
-                    **self.listing_activity(item, sell_city, qual))
+            sell = self.execution_side(item, sell_city, qual, 'buy', age)
+        logistics = number(data, 'transport_cost', 0) if buy.available and sell.available else 0
+        result = calculate_trade(buy, sell, qty, target, fees, buy_order=buy_mode == 'order' and not entered,
+                                 sell_listing=sell_mode == 'list', logistics=logistics)
+        return dict(result, **self.listing_activity(item, sell_city, qual))
 
     def execution_side(self, item, city, qual, side, age):
         levels = self.depth(item, city, qual, side, age)
         if levels is not None:
-            return [(level['price'], level['amount']) for level in levels], 'orderbook'
+            return book_execution(levels)
         quote = self.latest_quote(item, city, qual, SELL if side == 'sell' else BUY, age)
-        return ([(quote['price'], 1)], 'quote') if quote else ([], 'unavailable')
+        return quote_execution(quote) if quote else ExecutionSide([], 'unavailable')
+
+    def route_history(self, pairs, qual, start, end):
+        history = {pair: [] for pair in pairs}
+        if history:
+            rows = self.db.execute('''SELECT h.item,h.city,h.observed,h.price,h.volume
+                FROM json_each(?) AS pairs CROSS JOIN history h
+                WHERE h.item=json_extract(pairs.value,'$[0]') AND h.city=json_extract(pairs.value,'$[1]')
+                AND h.quality=? AND h.hours=24 AND h.observed>=? AND h.observed<? AND h.volume>=0
+                ORDER BY h.observed''', (json.dumps(list(history)), qual, start, end))
+            for row in rows:
+                history[row['item'], row['city']].append(row)
+        return history
 
     def opportunities(self, data):
         qual, limit = quality(data), integer(data, 'limit', 50, 1, 250)
+        qty = integer(data, 'quantity', 1)
         target = number(data, 'roi_target_pct', 30, 30, 40)
         age = number(data, 'max_price_age_days', 2, 0, 21)
+        premium = boolean(data, 'premium')
+        terms = dict(quantity=qty, premium=premium, roi_target_pct=target, buy_mode='instant', sell_mode='instant')
         now, start = sql_time(self.now), sql_time(self.now - timedelta(days=age))
         fees = fee_policy(data)
         sql = '''WITH recent AS (SELECT q.*,ROW_NUMBER() OVER (
@@ -502,7 +528,7 @@ class Market:
         for row in self.db.execute(sql, (qual, BUY, SELL, start, now)):
             result = by_item.setdefault(row['item'], (row['name_ru'], {}))[1]
             side = 'buy' if row['side'] == BUY else 'sell'
-            result[row['city'], side] = (row['price'], row['observed'], None)
+            result[row['city'], side] = quote_execution(row)
         if 'depth_books' in self.tables:
             books = self.db.execute('''SELECT b.*,c.name_ru FROM depth_books b JOIN catalog c USING(item)
                 WHERE b.quality=? AND b.received>=? AND b.received<=?''', (qual, start, now))
@@ -513,46 +539,103 @@ class Market:
                     key = row['city'], side
                     levels = self.fresh_levels(book, side, age)
                     if levels:
-                        level = levels[0]
-                        best = [entry for entry in levels if entry['price'] == level['price']]
-                        result[key] = (level['price'], min(entry['updated_at'] for entry in best),
-                                       sum(entry['amount'] for entry in best))
+                        result[key] = book_execution(levels)
                     else:
                         result.pop(key, None)
         items = []
         today = self.now.astimezone(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
         activity_start, activity_end = sql_time(today - timedelta(days=ACTIVITY_DAYS)), sql_time(today)
+        # Isolated floor offers are actionable only in an observed low-price market.
+        floor_offers = {(item, city) for item, (_, prices) in by_item.items()
+                        for (city, side), offer in prices.items()
+                        if side == 'sell' and city in ROUTE_CITIES and offer.levels[0][0] == PRICE_FLOOR
+                        and sum(amount for price, amount in offer.levels if price == PRICE_FLOOR) <= 1}
+        floor_history = self.route_history(floor_offers, qual, activity_start, activity_end)
+        for (item, city), history in floor_history.items():
+            prices = [row['price'] for row in history if row['price'] > 0 and row['volume'] > 0]
+            if len(prices) < 4 or median(prices) >= FLOOR_REFERENCE_PRICE:
+                by_item[item][1].pop((city, 'sell'))
         for item, (name, prices) in by_item.items():
             offers = [(city, value) for (city, side), value in prices.items() if side == 'sell' and city in ROUTE_CITIES]
             bids = [(city, value) for (city, side), value in prices.items() if side == 'buy' and city in CITIES]
-            for buy_city, (buy_price, buy_time, buy_amount) in offers:
-                if buy_price == PRICE_FLOOR and (buy_amount or 0) <= 1:
-                    # Isolated floor offers are actionable only in an observed low-price market.
-                    recent = self.series(item, buy_city, qual, activity_start, activity_end)
-                    if len(recent) < 4 or median(row['price'] for row in recent) >= FLOOR_REFERENCE_PRICE:
-                        continue
-                for sell_city, (sell_price, sell_time, sell_amount) in bids:
+            for buy_city, buy in offers:
+                for sell_city, sell in bids:
                     if buy_city == sell_city:
                         continue
-                    net = sell_price - charge(sell_price, fees['tax'])
-                    roi = pct(net, buy_price)
-                    if roi >= target:
-                        observed = min(buy_time, sell_time)
-                        depth = min(buy_amount, sell_amount) if buy_amount is not None and sell_amount is not None else None
-                        items.append(dict(item=item, name_ru=name, buy_city=buy_city,
-                                          sell_city=sell_city, quality=qual, buy_unit=buy_price, sell_unit=sell_price,
-                                          roi_pct=roi, profit=net - buy_price, freshness=freshness(observed, self.now),
-                                          observed_at=iso(observed), depth_status='full' if depth else 'indicative',
-                                          confirmed_quantity=depth, sell_mode='instant'))
+                    result = calculate_trade(buy, sell, qty, target, fees)
+                    if result['roi_pct'] is not None and result['roi_pct'] >= target:
+                        matched = result['calculated_quantity']
+                        observed = min(buy.oldest_fill(matched), sell.oldest_fill(matched)).isoformat()
+                        if result['confirmed_quantity'] is not None:
+                            result['confirmed_quantity'] = min(buy.available, sell.available)
+                        items.append(dict(result, item=item, name_ru=name, buy_city=buy_city,
+                                          sell_city=sell_city, quality=qual, freshness=freshness(observed, self.now),
+                                          observed_at=iso(observed), **terms))
         items.sort(key=lambda row: (-row['roi_pct'], -row['profit'], row['item'], row['buy_city'], row['sell_city']))
         items = items[:limit]
-        activity_by_destination = {}
+        destinations = {(row['item'], row['sell_city']) for row in items}
+        history = self.route_history(destinations, qual, activity_start, activity_end)
+        activity = {pair: listing_summary(rows, pair[1], self.now) for pair, rows in history.items()}
         for row in items:
-            key = row['item'], row['sell_city']
-            if key not in activity_by_destination:
-                activity_by_destination[key] = self.listing_activity(*key, qual)
-            row.update(activity_by_destination[key])
-        return dict(items=items, roi_target_pct=target)
+            row.update(activity[row['item'], row['sell_city']])
+        return dict(items=items, **terms)
+
+
+@dataclass(frozen=True, slots=True)
+class ExecutionSide:
+    levels: list[tuple[int | float, int]]
+    source: str
+    observations: tuple[datetime, ...] = ()
+    available: int = dataclass_field(init=False)
+
+    def __post_init__(self):
+        object.__setattr__(self, 'available', sum(amount for _, amount in self.levels))
+
+    def oldest_fill(self, quantity):
+        return min(self.observations[index] for index, _, _ in matched_levels(self.levels, quantity))
+
+
+def book_execution(levels):
+    priced = [(level['price'], level['amount'], utc(level['updated_at'])) for level in levels]
+    # Fresh levels arrive in execution price order. Fill older orders first at each price.
+    ordered = [level for _, group in groupby(priced, key=lambda level: level[0])
+               for level in sorted(group, key=lambda level: level[2])]
+    return ExecutionSide([(price, amount) for price, amount, _ in ordered], 'orderbook',
+                         tuple(observed for _, _, observed in ordered))
+
+
+def quote_execution(quote):
+    return ExecutionSide([(quote['price'], 1)], 'quote', (utc(quote['observed']),))
+
+
+def calculate_trade(buy, sell, quantity, target, fees, *, buy_order=False, sell_listing=False, logistics=0):
+    buy_fill, sell_fill = min(quantity, buy.available), min(quantity, sell.available)
+    matched = min(buy_fill, sell_fill)
+    gross_cost, gross_sale = fill(buy.levels, matched), fill(sell.levels, matched)
+    buy_setup = charge(gross_cost, fees['setup']) if buy_order else 0
+    sell_setup = charge(gross_sale, fees['setup']) if sell_listing else 0
+    sale_tax = charge(gross_sale, fees['tax'])
+    cost = gross_cost + buy_setup + logistics if matched else None
+    proceeds = gross_sale - sell_setup - sale_tax if matched else None
+    profit = proceeds - cost if matched else None
+    roi = pct(proceeds, cost) if matched else None
+    estimated = any(side.source in ('quote', 'planned') for side in (buy, sell))
+    known = 0 if estimated else matched
+    confirmed = known if sell.source == 'orderbook' and buy.source in ('orderbook', 'entered') else None
+    status = ('unavailable' if not matched else 'indicative' if estimated else
+              'full' if matched == quantity else 'partial')
+    return dict(
+        quantity=quantity, filled_quantity=known, calculated_quantity=matched,
+        buy_depth=buy_fill if buy.source == 'orderbook' else None,
+        sell_depth=sell_fill if sell.source == 'orderbook' else None,
+        buy_source=buy.source, sell_source=sell.source,
+        buy_unit=gross_cost / matched if matched else None, sell_unit=gross_sale / matched if matched else None,
+        cost=cost, proceeds=proceeds, profit=profit, roi_pct=roi,
+        meets_target=bool(matched == quantity and roi is not None and roi >= target),
+        confirmed_quantity=confirmed, depth_status=status,
+        fees=dict(buy_setup=buy_setup, sell_setup=sell_setup, sale_tax=sale_tax,
+                  setup_pct=float(fees['setup'] * 100), sales_tax_pct=float(fees['tax'] * 100),
+                  rules_version='albion-fees-v1'))
 
 
 def fee_policy(data):
@@ -571,11 +654,13 @@ def charge(gross, rate):
 
 
 def fill(levels, quantity):
-    total = 0
-    for price, available in levels:
-        take = min(quantity, available)
-        total += take * price
-        quantity -= take
-        if not quantity:
+    return sum(price * amount for _, price, amount in matched_levels(levels, quantity))
+
+
+def matched_levels(levels, quantity):
+    for index, (price, available) in enumerate(levels):
+        if quantity <= 0:
             break
-    return total
+        take = min(quantity, available)
+        yield index, price, take
+        quantity -= take

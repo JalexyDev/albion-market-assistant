@@ -116,7 +116,7 @@ void main() {
       expect(quotes, isEmpty);
       expect(find.text('Средняя цена, серебро'), findsNWidgets(2));
       expect(find.text('Объём продаж, шт.'), findsNWidgets(2));
-      expect(find.text('Нет продаж за период'), findsOneWidget);
+      expect(find.text('Нет данных о продажах за период'), findsOneWidget);
       expect(find.text('Шедевр'), findsOneWidget);
 
       final chart = find.byWidgetPredicate(

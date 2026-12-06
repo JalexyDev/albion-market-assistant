@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:intl/intl.dart' show DateFormat;
 
 import 'api.dart';
+import 'trades.dart';
 import 'ui.dart';
 
 const categoryNames = {
@@ -44,17 +45,35 @@ const categoryNames = {
 String _categoryName(String value) =>
     categoryNames[value] ?? categoryNames['other']!;
 
+class CatalogSelection {
+  const CatalogSelection({
+    required this.item,
+    required this.city,
+    required this.quality,
+    required this.period,
+    required this.customPeriod,
+    required this.range,
+  });
+
+  final MarketItem item;
+  final String city;
+  final int quality;
+  final int period;
+  final DateTimeRange? customPeriod;
+  final DateTimeRange range;
+}
+
 class CatalogScreen extends StatefulWidget {
   const CatalogScreen({
     super.key,
     required this.api,
-    this.initialItem,
+    this.initialSelection,
     this.onTrade,
     this.onCraft,
   });
   final MarketApi api;
-  final MarketItem? initialItem;
-  final ValueChanged<MarketItem>? onTrade;
+  final CatalogSelection? initialSelection;
+  final ValueChanged<TradeSelection>? onTrade;
   final ValueChanged<MarketItem>? onCraft;
 
   @override
@@ -76,7 +95,8 @@ class CatalogScreenState extends State<CatalogScreen> {
   DateTimeRange? customPeriod;
   late DateTimeRange range = periodRange(period, customPeriod);
   late Future<CatalogPage> results = fetch();
-  late MarketItem? selection = widget.initialItem;
+  MarketItem? selection;
+  CatalogSelection? rankedSelection;
   List<String> categories = [];
 
   Future<CatalogPage> fetch() => widget.api.catalog({
@@ -122,12 +142,25 @@ class CatalogScreenState extends State<CatalogScreen> {
   }
 
   @override
+  void initState() {
+    super.initState();
+    applySelection();
+  }
+
+  void applySelection() {
+    final link = widget.initialSelection;
+    if (link == null) return;
+    selection = link.item;
+    rankedSelection = link;
+    period = link.period;
+    customPeriod = link.customPeriod;
+    range = link.range;
+  }
+
+  @override
   void didUpdateWidget(CatalogScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.initialItem != oldWidget.initialItem &&
-        widget.initialItem != null) {
-      selection = widget.initialItem;
-    }
+    if (widget.initialSelection != oldWidget.initialSelection) applySelection();
   }
 
   @override
@@ -241,7 +274,10 @@ class CatalogScreenState extends State<CatalogScreen> {
                           borderRadius: BorderRadius.circular(9),
                         ),
                         trailing: const Icon(Icons.chevron_right, size: 18),
-                        onTap: () => setState(() => selection = item),
+                        onTap: () => setState(() {
+                          if (selection?.id != item.id) rankedSelection = null;
+                          selection = item;
+                        }),
                       ),
                     Row(
                       mainAxisAlignment: MainAxisAlignment.center,
@@ -336,10 +372,11 @@ class CatalogScreenState extends State<CatalogScreen> {
       );
 
   Widget details(MarketItem item, {required bool heading}) => ItemMarket(
-        key: ValueKey(item.id),
+        key: ValueKey((item.id, rankedSelection)),
         api: widget.api,
         item: item,
-        quality: quality == 0 ? 1 : quality,
+        quality: rankedSelection?.quality ?? (quality == 0 ? 1 : quality),
+        activeCity: rankedSelection?.city,
         heading: heading,
         period: period,
         customPeriod: customPeriod,
@@ -356,6 +393,7 @@ class ItemMarket extends StatefulWidget {
     required this.api,
     required this.item,
     required this.quality,
+    this.activeCity,
     required this.heading,
     required this.period,
     required this.customPeriod,
@@ -367,12 +405,13 @@ class ItemMarket extends StatefulWidget {
   final MarketApi api;
   final MarketItem item;
   final int quality;
+  final String? activeCity;
   final bool heading;
   final int period;
   final DateTimeRange? customPeriod;
   final DateTimeRange range;
   final void Function(int, DateTimeRange?) onPeriodChanged;
-  final ValueChanged<MarketItem>? onTrade;
+  final ValueChanged<TradeSelection>? onTrade;
   final ValueChanged<MarketItem>? onCraft;
 
   @override
@@ -442,7 +481,11 @@ class _ItemMarketState extends State<ItemMarket> {
                   children: [
                     if (widget.onTrade != null)
                       TextButton.icon(
-                        onPressed: () => widget.onTrade!(widget.item),
+                        onPressed: () => widget.onTrade!(TradeSelection(
+                          item: widget.item,
+                          sellCity: widget.activeCity,
+                          quality: widget.quality,
+                        )),
                         icon: const Icon(Icons.swap_horiz),
                         label: const Text('Рассчитать сделку'),
                       ),
@@ -466,40 +509,45 @@ class _ItemMarketState extends State<ItemMarket> {
             builder: (data) {
               if (data.isEmpty) {
                 return const Surface(
-                  child: Empty('Нет данных о рынках для этого предмета.'),
+                  child: Empty('Нет данных о продажах за период'),
                 );
               }
+              final activeCity = widget.activeCity;
+              final orderedCities = [
+                ...data.where((city) => city.city == activeCity),
+                ...data.where((city) => city.city != activeCity),
+              ];
               return Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  const Surface(
+                  Surface(
                     title: 'Продажи по городам',
                     child: Wrap(
                       spacing: 16,
                       runSpacing: 8,
                       children: [
-                        _QualityLabel(1),
-                        _QualityLabel(2),
-                        _QualityLabel(3),
-                        _QualityLabel(4),
-                        _QualityLabel(5),
+                        for (final quality in qualities.keys)
+                          _QualityLabel(quality,
+                              active: activeCity != null &&
+                                  quality == widget.quality),
                       ],
                     ),
                   ),
-                  for (final city in data)
+                  for (final city in orderedCities)
                     Padding(
                       key: ValueKey(city.city),
                       padding: const EdgeInsets.only(top: 8),
                       child: _CityMarket(
                         city: city,
                         range: widget.range,
-                        initiallyExpanded:
-                            expansionOverrides[city.city] ?? city.hasSales,
+                        initiallyExpanded: expansionOverrides[city.city] ??
+                            (city.city == activeCity || city.hasSales),
                         onExpansionChanged: (expanded) =>
                             expansionOverrides[city.city] = expanded,
                         item: widget.item,
                         api: widget.api,
                         initialQuality: widget.quality,
+                        active: city.city == activeCity,
                       ),
                     ),
                 ],
@@ -553,24 +601,31 @@ const _qualityColors = {
 };
 
 class _QualityLabel extends StatelessWidget {
-  const _QualityLabel(this.quality, {this.value});
+  const _QualityLabel(this.quality, {this.value, this.active = false});
 
   final int quality;
   final String? value;
+  final bool active;
 
   @override
-  Widget build(BuildContext context) => Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(Icons.circle, color: _qualityColors[quality], size: 10),
-          const SizedBox(width: 6),
-          Text(
-            value == null
-                ? qualityName(quality)
-                : '${qualityName(quality)} · $value',
-            style: Theme.of(context).textTheme.bodySmall,
-          ),
-        ],
+  Widget build(BuildContext context) => Semantics(
+        selected: active ? true : null,
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.circle, color: _qualityColors[quality], size: 10),
+            const SizedBox(width: 6),
+            Text(
+              value == null
+                  ? qualityName(quality)
+                  : '${qualityName(quality)} · $value',
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    color: active ? gold : null,
+                    fontWeight: active ? FontWeight.w700 : null,
+                  ),
+            ),
+          ],
+        ),
       );
 }
 
@@ -583,6 +638,7 @@ class _CityMarket extends StatelessWidget {
     required this.item,
     required this.api,
     required this.initialQuality,
+    required this.active,
   });
 
   final _CityHistory city;
@@ -592,6 +648,7 @@ class _CityMarket extends StatelessWidget {
   final MarketItem item;
   final MarketApi api;
   final int initialQuality;
+  final bool active;
 
   @override
   Widget build(BuildContext context) {
@@ -604,10 +661,13 @@ class _CityMarket extends StatelessWidget {
       child: ExpansionTile(
         initiallyExpanded: initiallyExpanded,
         onExpansionChanged: onExpansionChanged,
-        title: Text(cityName(city.city)),
+        title: Text(
+          cityName(city.city),
+          style: active ? const TextStyle(color: gold) : null,
+        ),
         subtitle: Text(
           switch (intervals.length) {
-            0 => 'Нет продаж за период',
+            0 => 'Нет данных о продажах за период',
             1 => 'Интервал данных: ${intervals.single} ч',
             _ => 'Интервал данных зависит от качества',
           },
@@ -651,6 +711,7 @@ class _CityMarket extends StatelessWidget {
             city: city.city,
             range: range,
             initialQuality: initialQuality,
+            initiallyExpanded: active,
           ),
         ],
       ),
@@ -665,6 +726,7 @@ class _CityQuotes extends StatefulWidget {
     required this.city,
     required this.range,
     required this.initialQuality,
+    required this.initiallyExpanded,
   });
 
   final MarketItem item;
@@ -672,6 +734,7 @@ class _CityQuotes extends StatefulWidget {
   final String city;
   final DateTimeRange range;
   final int initialQuality;
+  final bool initiallyExpanded;
 
   @override
   State<_CityQuotes> createState() => _CityQuotesState();
@@ -681,13 +744,19 @@ class _CityQuotesState extends State<_CityQuotes> {
   late int quality = widget.initialQuality;
   Future<MarketSeries>? quotes;
 
+  @override
+  void initState() {
+    super.initState();
+    if (widget.initiallyExpanded) quotes = load();
+  }
+
   Future<MarketSeries> load() => widget.api.market(
         widget.item.id,
         widget.city,
         quality,
         widget.range.start,
         widget.range.end,
-      );
+      )..ignore();
 
   void fetch() => setState(() {
         quotes = load();
@@ -696,15 +765,20 @@ class _CityQuotesState extends State<_CityQuotes> {
   @override
   void didUpdateWidget(_CityQuotes oldWidget) {
     super.didUpdateWidget(oldWidget);
+    final previousQuality = quality;
     if (oldWidget.initialQuality != widget.initialQuality &&
         quality == oldWidget.initialQuality) {
       quality = widget.initialQuality;
-      if (quotes != null) quotes = load();
     }
+    if (quotes != null &&
+        (quality != previousQuality ||
+            oldWidget.range != widget.range ||
+            oldWidget.api != widget.api)) quotes = load();
   }
 
   @override
   Widget build(BuildContext context) => ExpansionTile(
+        initiallyExpanded: widget.initiallyExpanded,
         title: const Text('Котировки'),
         tilePadding: EdgeInsets.zero,
         childrenPadding: const EdgeInsets.only(bottom: 4),
@@ -736,7 +810,10 @@ class _CityQuotesState extends State<_CityQuotes> {
                       minimum: 140,
                       children: [
                         Metric('Средняя цена за период', amount(data.average)),
-                        MovementValue(data.change, label: 'Изменение цены'),
+                        MovementValue(data.change,
+                            label: 'Устойчивое изменение цены'),
+                        MovementValue(data.rawChange,
+                            label: 'По первой и последней цене'),
                         Metric(
                             'Отклонение от средней', percent(data.deviation)),
                         Metric('Продано за период, шт.', amount(data.volume)),

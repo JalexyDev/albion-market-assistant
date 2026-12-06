@@ -250,7 +250,8 @@ class MarketSeries {
             .whereType<SalePoint>()
             .toList()
           ..sort((a, b) => a.time.compareTo(b.time))),
-        change = number(json['change_pct']),
+        change = marketChange(json),
+        rawChange = number(json['raw_change_pct']),
         deviation = number(json['deviation_pct']),
         average = number(json['weighted_avg']),
         volume = number(json['volume']),
@@ -261,9 +262,14 @@ class MarketSeries {
   final List<MarketQuote> quotes;
   final List<SalePoint> history;
   final num? change;
+  final num? rawChange;
   final num? deviation;
   final num? average;
   final num? volume;
   final Json depth;
   final Object? anchor;
 }
+
+num? marketChange(Json row) => row['change_status'] == 'insufficient_history'
+    ? null
+    : number(row['change_pct']);
