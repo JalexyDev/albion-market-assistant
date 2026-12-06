@@ -1,0 +1,9 @@
+__pycache__/
+*.py[cod]
+*.sqlite3*
+*.jsonl
+.env
+/runtime/
+/client/.dart_tool/
+/client/build/
+/client/assets/albion/
