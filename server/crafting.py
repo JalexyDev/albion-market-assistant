@@ -80,7 +80,28 @@ def as_int(data, key, default=0):
     return int(data.get(key, default))
 
 
-def material_plan(market, row, recipe, city, batches, rate, overrides):
+def recipe_resources(recipe):
+    resources = recipe.get('craftresource') or []
+    return [resources] if isinstance(resources, dict) else resources
+
+
+def recipe_options(market, recipes):
+    options = []
+    for index, recipe in enumerate(recipes):
+        materials = []
+        for resource in recipe_resources(recipe):
+            item = resource.get('@uniquename')
+            quantity = as_int(resource, '@count', 1)
+            if item and quantity > 0:
+                linked = market.lookup(item, required=False)
+                materials.append(dict(item=linked['item'] if linked else item,
+                                      name_ru=(linked['name_ru'] or item) if linked else item, quantity=quantity))
+        options.append(dict(index=index, output_quantity=as_int(recipe, '@amountcrafted', 1),
+                            materials=materials, silver_cost=as_int(recipe, '@silver')))
+    return options
+
+
+def material_plan(market, recipe, city, batches, rate, overrides):
     materials = []
     unsupported = [key for key in ('currency', 'standing', 'playerfactionstanding', 'vanityunlocked')
                    if recipe.get(key)]
@@ -88,10 +109,7 @@ def material_plan(market, row, recipe, city, batches, rate, overrides):
         unsupported.append('gold')
     if recipe.get('@returnproductnotresource') == 'true':
         unsupported.append('return_product_not_resource')
-    resources = recipe.get('craftresource') or []
-    if isinstance(resources, dict):
-        resources = [resources]
-    for resource in resources:
+    for resource in recipe_resources(recipe):
         item = resource.get('@uniquename')
         if not item:
             unsupported.append('unknown_resource')
@@ -112,7 +130,7 @@ def material_plan(market, row, recipe, city, batches, rate, overrides):
     return materials, unsupported
 
 
-def craft(market, data, *, confirmed=None, refining=True):
+def craft(market, data, *, confirmed=None, refining=True, include_options=True):
     row = market.lookup(string(data, 'item'))
     if not row['recipe']:
         raise ApiError('This item has no recorded recipe', 'recipe_not_found', 404)
@@ -148,7 +166,7 @@ def craft(market, data, *, confirmed=None, refining=True):
     for item in overrides:
         linked = market.lookup(item, required=False)
         normalized[linked['item'] if linked else item] = number(overrides, item, low=1)
-    materials, unsupported = material_plan(market, row, recipe, buy_city, batch, rate, normalized)
+    materials, unsupported = material_plan(market, recipe, buy_city, batch, rate, normalized)
     missing = [material['item'] for material in materials if material['cost'] is None]
     quantity = as_int(recipe, '@amountcrafted', 1) * batch
     recipe_silver = as_int(recipe, '@silver') * batch
@@ -193,14 +211,14 @@ def craft(market, data, *, confirmed=None, refining=True):
             # Evaluate a single refining stage at the chosen city; its own inputs use market prices.
             sub_data = dict(item=material['item'], city=city, buy_city=buy_city, batches=sub_batches,
                             material_prices=normalized, station_fee=number(data, 'refining_station_fee', 0))
-            estimate = craft(market, sub_data, confirmed=confirmed, refining=False)
+            estimate = craft(market, sub_data, confirmed=confirmed, refining=False, include_options=False)
             base = material['gross_cost']
             alternate = estimate['total_cost']
             if base is not None and alternate is not None:
                 savings += max(0, base - alternate) * (1 - material['expected_return'] / material['quantity'])
             refinements.append(dict(item=material['item'], quantity=material['quantity'], buy_cost=base,
                                     refine_cost=alternate, station_fee_entered='refining_station_fee' in data))
-    return dict(item=row['item'], ingredients=materials, output_quantity=quantity,
+    result = dict(item=row['item'], ingredients=materials, output_quantity=quantity,
                 total_cost=None if total is None else round(total, 2),
                 cash_required=None if cash is None else round(cash, 2),
                 unit_cost=round(total / quantity, 2) if total is not None and quantity else None,
@@ -213,6 +231,9 @@ def craft(market, data, *, confirmed=None, refining=True):
                 profit=round(net - total, 2) if net is not None and total is not None else None,
                 roi_pct=pct(net, total) if net is not None and total is not None else None, refinements=refinements,
                 refine_and_craft_total=round(total - savings, 2) if total is not None and refinements else None)
+    if include_options:
+        result['recipe_options'] = recipe_options(market, recipes)
+    return result
 
 
 def craft_rankings(market, data):
@@ -237,15 +258,30 @@ def craft_rankings(market, data):
             args['station_fee'] = data['station_fee']
         recipes = json.loads(row['recipe'])
         for index in range(len(recipes) if isinstance(recipes, list) else 1):
-            estimate = craft(market, {**args, 'recipe_index': index}, confirmed=confirmed, refining=False)
+            estimate = craft(market, {**args, 'recipe_index': index}, confirmed=confirmed,
+                             refining=False, include_options=False)
             if estimate['profit'] is None or estimate['profit'] <= 0:
                 continue
             daily, _, coverage = activity(market.volumes(row['item'], sell_city, qual), market.now)
+            confirmed_quantity = None
+            if estimate['sale_source'] == 'orderbook' and all(
+                material['price_source'] == 'orderbook' for material in estimate['ingredients']
+            ):
+                confirmed_quantity = estimate['output_quantity']
             results.append(dict(item=row['item'], name_ru=row['name_ru'], recipe_index=index,
                                 unit_cost=estimate['unit_cost'], sell_unit=estimate['sale_unit_price'],
                                 roi_pct=estimate['roi_pct'], profit=estimate['profit'],
                                 unit_profit=estimate['profit'] / estimate['output_quantity'], daily_volume=daily,
                                 recent_coverage=coverage, sale_source=estimate['sale_source'],
+                                confirmed_quantity=confirmed_quantity,
                                 station_fee_entered=estimate['station_fee_entered']))
     results.sort(key=lambda row: (-(row['daily_volume'] or 0) * row['unit_profit'], -row['unit_profit'], row['item']))
-    return dict(items=results[:limit])
+    items = results[:limit]
+    options_by_item = {}
+    for row in items:
+        item = row['item']
+        if item not in options_by_item:
+            recipes = json.loads(market.lookup(item)['recipe'])
+            options_by_item[item] = recipe_options(market, recipes if isinstance(recipes, list) else [recipes])
+        row['recipe_options'] = options_by_item[item]
+    return dict(items=items)

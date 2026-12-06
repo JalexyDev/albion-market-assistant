@@ -135,8 +135,8 @@ class _TradesScreenState extends State<TradesScreen> {
 
   void calculateTrade() {
     if (!validate(forTrade: true)) return;
-    setState(
-      () => trade = widget.api.post('trade', {
+    setState(() {
+      trade = widget.api.post('trade', {
         'item': item!.id,
         'quality': quality,
         'quantity': int.parse(quantity.text.trim()),
@@ -155,21 +155,23 @@ class _TradesScreenState extends State<TradesScreen> {
         'premium': premium,
         'roi_target_pct': target,
         'max_price_age_days': maxAge,
-      }),
-    );
+      })
+        ..ignore();
+    });
   }
 
   void calculateForecast() {
     if (!validate(forTrade: false)) return;
-    setState(
-      () => forecast = widget.api.get('forecast', {
+    setState(() {
+      forecast = widget.api.get('forecast', {
         'item': item!.id,
         'city': sell,
         'quality': quality,
         'position_quantity': int.parse(quantity.text.trim()),
         'target_price': parseAmount(listing.text),
-      }),
-    );
+      })
+        ..ignore();
+    });
   }
 
   @override
@@ -327,6 +329,17 @@ class _TradesScreenState extends State<TradesScreen> {
                 retry: calculateTrade,
                 builder: (data) {
                   final profit = number(data['profit']);
+                  final confirmed = data.containsKey('confirmed_quantity')
+                      ? data['confirmed_quantity']
+                      : data['filled_quantity'];
+                  final listing = number(data['estimated_daily_listing_limit']);
+                  final requested = number(data['quantity']);
+                  final exceedsListingEstimate = sellMode == 'list' &&
+                      listing != null &&
+                      requested != null &&
+                      requested > listing;
+                  final volumeDays = data['recent_volume_days'];
+                  final volumeWindow = data['recent_volume_window_days'];
                   final depth = switch (data['depth_status']) {
                     'full' => 'Доступен весь объём',
                     'partial' => 'Доступна часть объёма',
@@ -344,10 +357,22 @@ class _TradesScreenState extends State<TradesScreen> {
                       Fields(
                         minimum: 136,
                         children: [
-                          Metric(
-                            'Подтверждено, шт.',
-                            amount(data['filled_quantity']),
-                          ),
+                          if (sellMode == 'instant')
+                            Metric(
+                                'Мгновенно по стакану, шт.', amount(confirmed)),
+                          if (sell != 'Black Market')
+                            Metric('Оценка выставления, шт./день',
+                                amount(listing)),
+                          if (sell != 'Black Market' &&
+                              data['typical_daily_volume'] != null)
+                            Metric('Обычный объём продаж, шт./день',
+                                amount(data['typical_daily_volume'])),
+                          if (sell != 'Black Market' && volumeDays != null)
+                            Metric(
+                                'Дней с данными продаж',
+                                volumeWindow == null
+                                    ? amount(volumeDays)
+                                    : '${amount(volumeDays)} из ${amount(volumeWindow)}'),
                           Metric(
                             'Учтено в расчёте, шт.',
                             amount(data['calculated_quantity'] ??
@@ -369,6 +394,28 @@ class _TradesScreenState extends State<TradesScreen> {
                           ),
                         ],
                       ),
+                      if (sellMode == 'list' || listing != null) ...[
+                        const SizedBox(height: 12),
+                        if (exceedsListingEstimate)
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 6),
+                            child: Text(
+                              'Партия ${amount(requested)} шт. превышает суточный ориентир ${amount(listing)} шт.',
+                              style: const TextStyle(color: gold),
+                            ),
+                          ),
+                        Text(
+                          [
+                            if (listing != null)
+                              'Ориентир выставления рассчитан по истории продаж.',
+                            if (listing == null && sellMode == 'list')
+                              'Для оценки выставления пока мало данных о продажах.',
+                            if (sellMode == 'list')
+                              'Сбор за выставление берётся за весь ордер, налог начисляется на проданные предметы.',
+                          ].join('\n'),
+                          style: const TextStyle(color: muted),
+                        ),
+                      ],
                     ],
                   );
                 },

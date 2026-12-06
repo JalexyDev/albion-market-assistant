@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:albion_market_assistant/api.dart';
 import 'package:albion_market_assistant/catalog.dart';
+import 'package:albion_market_assistant/craft.dart';
 import 'package:albion_market_assistant/portfolio.dart';
 import 'package:albion_market_assistant/rankings.dart';
 import 'package:albion_market_assistant/trades.dart';
@@ -175,8 +176,7 @@ void main() {
     await tester.pumpWidget(MaterialApp(
         theme: marketTheme(),
         home: Scaffold(
-          body: RankingsScreen(
-              api: api, onItem: (_) {}, onTrade: (item, buy, sell, quality) {}),
+          body: RankingsScreen(api: api, onItem: (_) {}, onTrade: (_) {}),
         )));
     await tester.pumpAndSettle();
     expect(orders, ['desc']);
@@ -202,6 +202,252 @@ void main() {
     expect(find.text('Сумка'), findsNothing);
     expect(find.text('Доски'), findsNothing);
     expect(find.text('Камень'), findsNothing);
+  });
+
+  testWidgets('ranking sorts quote updates and retries without masking zero',
+      (tester) async {
+    final sortedRequests = <String?>[];
+    const many = {
+      'item': 'T4_BAG',
+      'name_ru': 'Сумка',
+      'price_observation_count': 12,
+      'history_point_count': 0,
+      'change_status': 'insufficient_history',
+      'change_pct': 99,
+    };
+    const noUpdates = {
+      'item': 'T4_STONE',
+      'name_ru': 'Камень',
+      'price_observation_count': 0,
+      'history_point_count': 1,
+      'change_status': 'insufficient_history',
+      'volume': 12,
+    };
+    final api = MarketApi(
+      parseEndpoint('http://127.0.0.1:8766'),
+      client: MockClient((request) async {
+        if (request.url.path.endsWith('/status')) return response({});
+        final params = request.url.queryParameters;
+        if (params['sort'] != 'price_observation_count') {
+          return response({
+            'items': [many]
+          });
+        }
+        sortedRequests.add(params['order']);
+        if (sortedRequests.length == 1) return http.Response('{}', 503);
+        return response({
+          'items':
+              params['order'] == 'asc' ? [noUpdates, many] : [many, noUpdates],
+        });
+      }),
+    );
+    addTearDown(api.close);
+    await tester.pumpWidget(MaterialApp(
+      theme: marketTheme(),
+      home: Scaffold(
+        body: RankingsScreen(api: api, onItem: (_) {}, onTrade: (_) {}),
+      ),
+    ));
+    await tester.pumpAndSettle();
+    expect(find.text('Сумка'), findsNothing);
+    await tester.tap(find.text('Изменение цены'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Обновления котировок').last);
+    await tester.pumpAndSettle();
+    final retry = find.text('Повторить');
+    await tester.ensureVisible(retry);
+    await tester.tap(retry);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Обновлений котировок 12'), findsOneWidget);
+    expect(find.textContaining('Обновлений котировок 0'), findsOneWidget);
+    expect(find.textContaining('продано 12 шт.'), findsOneWidget);
+    expect(find.text('99%'), findsNothing);
+    final fewFirst = find.text('Сначала меньше обновлений');
+    await tester.ensureVisible(fewFirst);
+    await tester.tap(fewFirst);
+    await tester.pumpAndSettle();
+    expect(sortedRequests, ['desc', 'desc', 'asc']);
+    expect(tester.getTopLeft(find.text('Камень')).dy,
+        lessThan(tester.getTopLeft(find.text('Сумка')).dy));
+  });
+
+  testWidgets('route separates listing capacity from immediate depth',
+      (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(390, 740);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    final api = MarketApi(
+      parseEndpoint('http://127.0.0.1:8766'),
+      client: MockClient((request) async {
+        if (!request.url.path.endsWith('/opportunities')) return response({});
+        return response({
+          'items': [
+            {
+              'item': 'T4_BAG',
+              'name_ru': 'Сумка',
+              'buy_city': 'Bridgewatch',
+              'sell_city': 'Martlock',
+              'buy_unit': 110,
+              'sell_unit': 220,
+              'roi_pct': 85,
+              'confirmed_quantity': 9,
+              'estimated_daily_listing_limit': 25,
+              'typical_daily_volume': 250,
+              'recent_volume_days': 5,
+              'recent_volume_window_days': 14,
+            },
+          ],
+        });
+      }),
+    );
+    addTearDown(api.close);
+    TradeSelection? selection;
+    await tester.pumpWidget(MaterialApp(
+      theme: marketTheme(),
+      home: Scaffold(
+        body: RankingsScreen(
+          api: api,
+          onItem: (_) {},
+          onTrade: (value) => selection = value,
+        ),
+      ),
+    ));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Маршруты закупки'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Мгновенно по стакану 9 шт.'), findsOneWidget);
+    expect(
+        find.textContaining('Оценка выставления 25 шт./день'), findsOneWidget);
+    expect(find.textContaining('Оборот 250 шт./день · данные за 5 из 14 дн.'),
+        findsOneWidget);
+    final route = find.text('Сумка');
+    await tester.ensureVisible(route);
+    await tester.tap(route);
+    expect(selection?.quantity, 9);
+    expect(selection?.sellMode, 'instant');
+    expect(selection?.sellCity, 'Martlock');
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('listing calculator flags a lot above the daily estimate',
+      (tester) async {
+    final api = MarketApi(
+      parseEndpoint('http://127.0.0.1:8766'),
+      client: MockClient((request) async {
+        final body = object(jsonDecode(request.body));
+        expect(body['sell_mode'], 'list');
+        expect(body['quantity'], 100000);
+        return response({
+          'depth_status': 'indicative',
+          'quantity': 100000,
+          'confirmed_quantity': null,
+          'estimated_daily_listing_limit': 60,
+          'typical_daily_volume': 600,
+          'recent_volume_days': 10,
+          'recent_volume_window_days': 14,
+        });
+      }),
+    );
+    addTearDown(api.close);
+    await tester.pumpWidget(MaterialApp(
+      theme: marketTheme(),
+      home: Scaffold(
+        body: TradesScreen(
+          api: api,
+          selection: const TradeSelection(
+            item: MarketItem.id('T4_BAG'),
+            sellMode: 'list',
+            quantity: 100000,
+          ),
+        ),
+      ),
+    ));
+    await tester.pumpAndSettle();
+    final calculate = find.text('Рассчитать сделку');
+    await tester.ensureVisible(calculate);
+    await tester.tap(calculate);
+    await tester.pumpAndSettle();
+    expect(find.text('Оценка выставления, шт./день'), findsOneWidget);
+    expect(find.text('10 из 14'), findsOneWidget);
+    expect(find.textContaining('превышает суточный ориентир 60 шт.'),
+        findsOneWidget);
+    expect(find.textContaining('Сбор за выставление берётся за весь ордер'),
+        findsOneWidget);
+    expect(find.text('Мгновенно по стакану, шт.'), findsNothing);
+  });
+
+  testWidgets('craft recommendation keeps its recipe and names alternatives',
+      (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(390, 740);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    const recipes = [
+      {
+        'index': 0,
+        'output_quantity': 1,
+        'materials': [
+          {'item': 'T4_LEATHER', 'name_ru': 'Кожа', 'quantity': 8},
+        ],
+      },
+      {
+        'index': 1,
+        'output_quantity': 2,
+        'materials': [
+          {'item': 'T4_CLOTH', 'name_ru': 'Ткань', 'quantity': 4},
+        ],
+      },
+    ];
+    final requestedRecipes = <Object?>[];
+    final api = MarketApi(
+      parseEndpoint('http://127.0.0.1:8766'),
+      client: MockClient((request) async {
+        if (request.url.path.endsWith('/craft-rankings')) {
+          return response({
+            'items': [
+              {
+                'item': 'T4_BAG',
+                'name_ru': 'Сумка',
+                'recipe_index': 1,
+                'recipe_options': recipes,
+              },
+            ],
+          });
+        }
+        if (request.url.path.endsWith('/craft')) {
+          final body = object(jsonDecode(request.body));
+          requestedRecipes.add(body['recipe_index']);
+          return response({'recipe_count': 2, 'recipe_options': recipes});
+        }
+        return response({});
+      }),
+    );
+    addTearDown(api.close);
+    await tester.pumpWidget(MaterialApp(
+      theme: marketTheme(),
+      home: Scaffold(body: CraftScreen(api: api)),
+    ));
+    await tester.pumpAndSettle();
+    final opportunity = find.text('Сумка');
+    await tester.ensureVisible(opportunity);
+    await tester.tap(opportunity);
+    await tester.pumpAndSettle();
+    final calculate = find.text('Рассчитать крафт');
+    await tester.ensureVisible(calculate);
+    await tester.tap(calculate);
+    await tester.pumpAndSettle();
+    expect(find.text('Ткань × 4'), findsOneWidget);
+    expect(find.text('Выход 2 шт.'), findsOneWidget);
+    final otherRecipe = find.text('Кожа × 8');
+    await tester.ensureVisible(otherRecipe);
+    await tester.tap(otherRecipe);
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(calculate);
+    await tester.tap(calculate);
+    await tester.pumpAndSettle();
+    expect(requestedRecipes, [1, 0]);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('purchase dialog lays out on a narrow phone', (tester) async {
@@ -245,17 +491,28 @@ void main() {
             ]
           });
         }
+        expect(request.url.path, '/v1/market-comparison');
         expect(request.url.queryParameters['item'], 'T4_BAG');
-        expect(request.url.queryParameters['city'], 'Bridgewatch');
         return response({
-          'history': [
+          'cities': [
             {
-              'observed_at': DateTime.now()
-                  .toUtc()
-                  .subtract(const Duration(days: 1))
-                  .toIso8601String(),
-              'avg_price': 3400,
-              'volume': 12,
+              'city': 'Bridgewatch',
+              'qualities': [
+                {
+                  'quality': 1,
+                  'granularity_hours': 24,
+                  'history': [
+                    {
+                      'observed_at':
+                          DateTime.parse(request.url.queryParameters['from']!)
+                              .add(const Duration(hours: 12))
+                              .toIso8601String(),
+                      'avg_price': 3400,
+                      'volume': 12,
+                    },
+                  ],
+                },
+              ],
             }
           ]
         });

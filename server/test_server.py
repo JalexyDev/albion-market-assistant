@@ -14,7 +14,7 @@ from urllib.error import HTTPError
 from api import Application, Config, create_server
 from collector import SCHEMA, collect_intraday, expire, import_catalog, store_depth
 from forecast import revisions
-from market import Market, market_connection, sql_time
+from market import CITIES, Market, market_connection, sql_time
 from storage import SCHEMA as EXTENSIONS
 
 NOW = datetime(2026, 12, 6, 12, tzinfo=UTC)
@@ -212,14 +212,142 @@ class ServerTest(unittest.TestCase):
         ranking = self.get('rankings', **window)['items'][0]
         self.assertEqual(market['granularity_hours'], 6)
         self.assertEqual([point['avg_price'] for point in market['history']], [100, 110, 120, 140])
-        self.assertEqual((market['change_pct'], market['volume']), (40.0, 8))
-        self.assertEqual((ranking['change_pct'], ranking['volume'], ranking['granularity_hours']), (40.0, 8, 6))
+        self.assertEqual((market['change_pct'], market['volume']), (23.81, 8))
+        self.assertEqual((ranking['change_pct'], ranking['volume'], ranking['granularity_hours']), (23.81, 8, 6))
+        self.assertEqual(market['raw_change_pct'], 40.0)
         with closing(sqlite3.connect(self.db_path)) as db, db:
             db.execute('DELETE FROM history WHERE hours=6 AND observed<?', (stamp(0),))
         market = self.get('market', item=ITEM, **window)
         self.assertEqual(len(market['history']), 1)
         self.assertIsNone(market['change_pct'])
         self.assertEqual(self.get('rankings', **window)['items'], [])
+
+    def test_price_update_ranking_counts_distinct_exchange_timestamps(self):
+        with closing(sqlite3.connect(self.db_path)) as db, db:
+            db.executemany('INSERT INTO quotes VALUES (?,?,?,?,?,?,?)', [
+                (MATERIAL, 'Bridgewatch', 1, 'sell_price_min', stamp(-0.2), 100, stamp(-0.1)),
+                (MATERIAL, 'Bridgewatch', 1, 'buy_price_max', stamp(-0.2), 99, stamp(0)),
+                (MATERIAL, 'Bridgewatch', 1, 'sell_price_min', stamp(-0.4), 103, stamp(-0.3)),
+                (MATERIAL, 'Bridgewatch', 2, 'sell_price_min', stamp(-0.3), 100, stamp(0)),
+                (MATERIAL, 'Martlock', 1, 'sell_price_min', stamp(-0.3), 100, stamp(0)),
+            ])
+        ranks = self.get('rankings', sort='price_observation_count')['items']
+        self.assertEqual([(row['item'], row['price_observation_count']) for row in ranks], [(MATERIAL, 2), (ITEM, 1)])
+        self.assertEqual(ranks[0]['history_point_count'], 0)
+        self.assertIsNone(ranks[0]['change_pct'])
+        market = self.get('market', item=MATERIAL)
+        self.assertEqual(market['price_observation_count'], 2)
+        self.assertEqual(market['history_point_count'], 0)
+
+    def test_movement_support_filters_thin_history_and_unsupported_floor_prints(self):
+        with closing(sqlite3.connect(self.db_path)) as db, db:
+            for age, price in [(5, 20), (3, 100), (1, 30374)]:
+                db.execute('INSERT INTO history VALUES (?,?,1,24,?,?,6,?)',
+                           (MATERIAL, 'Bridgewatch', stamp(-age), price, stamp(0)))
+        thin = self.get('market', item=MATERIAL)
+        self.assertEqual(thin['raw_change_pct'], 151770.0)
+        self.assertEqual(thin['history_point_count'], 3)
+        self.assertIsNone(thin['change_pct'])
+        self.assertEqual(thin['change_status'], 'insufficient_history')
+
+        with closing(sqlite3.connect(self.db_path)) as db, db:
+            for city, prices in [('Bridgewatch', [200, 200, 200, 60000, 60000, 60000]),
+                                  ('Martlock', [100, 1, 1, 60000, 60000, 60000]),
+                                  ('Lymhurst', [1, 1, 2, 2, 2, 3])]:
+                db.execute('DELETE FROM history WHERE item=? AND city=?', (MATERIAL, city))
+                db.executemany('INSERT INTO history VALUES (?,?,1,24,?,?,20,?)', [
+                    (MATERIAL, city, stamp(-age), price, stamp(0))
+                    for age, price in zip(range(6, 0, -1), prices)
+                ])
+        self.assertEqual(self.get('market', item=MATERIAL)['change_pct'], 29900.0)
+        floor = self.get('market', item=MATERIAL, city='Martlock')
+        self.assertEqual(floor['early_bucket_count'], 1)
+        self.assertIsNone(floor['change_pct'])
+        self.assertEqual(self.get('market', item=MATERIAL, city='Lymhurst')['change_pct'], 100.0)
+
+    def test_deviation_from_weighted_price_is_independent_of_movement_support(self):
+        with closing(sqlite3.connect(self.db_path)) as db, db:
+            db.executemany('INSERT INTO history VALUES (?,?,1,24,?,?,?,?)', [
+                (MATERIAL, 'Bridgewatch', stamp(-2), 100, 3, stamp(0)),
+                (MATERIAL, 'Bridgewatch', stamp(-1), 200, 1, stamp(0)),
+            ])
+        market = self.get('market', item=MATERIAL)
+        ranks = self.get('rankings', sort='deviation_pct')['items']
+        row = next(row for row in ranks if row['item'] == MATERIAL)
+        for result in (market, row):
+            self.assertEqual(result['weighted_avg'], 125)
+            self.assertEqual(result['deviation_pct'], 60)
+            self.assertIsNone(result['change_pct'])
+            self.assertEqual(result['change_status'], 'insufficient_history')
+
+    def test_comparison_preserves_cities_qualities_and_independent_fallback(self):
+        with closing(sqlite3.connect(self.db_path)) as db, db:
+            db.executemany('INSERT INTO history VALUES (?,?,?,?,?,?,?,?)', [
+                (ITEM, 'Bridgewatch', 1, 6, stamp(-0.25), 200, 3, stamp(0)),
+                (ITEM, 'Bridgewatch', 2, 24, stamp(-1), 330, 4, stamp(0)),
+                (ITEM, 'Martlock', 1, 24, stamp(-1), 450, 5, stamp(0)),
+            ])
+        result = self.get('market-comparison', item=ITEM, **{'from': stamp(-1), 'to': stamp(0)})
+        self.assertEqual([row['city'] for row in result['cities']], list(CITIES))
+        self.assertEqual([[(group['quality'], group['granularity_hours'], group['history'][0]['avg_price'])
+                           for group in row['qualities']] for row in result['cities']],
+                         [[(1, 6, 200), (2, 24, 330)], [(1, 24, 450)], [], [], [], [], [], []])
+
+    def test_listing_estimate_uses_completed_destination_days_independent_of_depth(self):
+        args = dict(item=ITEM, buy_city='Bridgewatch', sell_city='Martlock', quantity=4)
+        empty = self.send('trade', **args)
+        self.assertIsNone(empty['estimated_daily_listing_limit'])
+        self.assertIsNone(empty['typical_daily_volume'])
+        self.assertEqual(empty['confirmed_quantity'], 3)
+        with closing(sqlite3.connect(self.db_path)) as db, db:
+            db.executemany('INSERT INTO history VALUES (?,?,?,?,?,?,?,?)', [
+                (ITEM, city, qual, 24, stamp(-age), 200, volume, stamp(0))
+                for city, qual, volumes in [('Martlock', 1, (40, 0, 20, 60)), ('Martlock', 2, (0, 0, 0, 0)),
+                                            ('Black Market', 1, (100, 100, 100, 100))]
+                for age, volume in enumerate((1000, *volumes))
+            ])
+        trade = self.send('trade', **args)
+        opportunity = next(row for row in self.get('opportunities')['items'] if row['sell_city'] == 'Martlock')
+        for result in (trade, opportunity):
+            self.assertEqual(result['estimated_daily_listing_limit'], 3)
+            self.assertEqual(result['typical_daily_volume'], 30)
+            self.assertEqual(result['recent_volume_days'], 4)
+        self.assertEqual(self.send('trade', **args, quality=2)['estimated_daily_listing_limit'], 0)
+        black_market = self.send('trade', **{**args, 'sell_city': 'Black Market'})
+        self.assertEqual(black_market['typical_daily_volume'], 100)
+        self.assertIsNone(black_market['estimated_daily_listing_limit'])
+
+    def test_opportunity_excludes_isolated_floor_offer_while_trade_exposes_it(self):
+        with closing(sqlite3.connect(self.db_path)) as db, db:
+            db.execute('UPDATE depth_books SET body=? WHERE city=?', (json.dumps(dict(buy=[], sell=[
+                dict(price=1, amount=1, updated_at=stamp(-0.2))])), 'Bridgewatch'))
+        self.assertEqual(self.get('opportunities')['items'], [])
+        trade = self.send('trade', item=ITEM, buy_city='Bridgewatch', sell_city='Martlock', quantity=1)
+        self.assertEqual((trade['buy_unit'], trade['confirmed_quantity']), (1, 1))
+        with closing(sqlite3.connect(self.db_path)) as db, db:
+            db.execute('UPDATE history SET price=2')
+        self.assertEqual(self.get('opportunities')['items'][0]['buy_unit'], 1)
+
+    def test_catalog_technical_filter_and_craft_option_preview(self):
+        technical = 'T4_UNTRANSLATED'
+        with closing(sqlite3.connect(self.db_path)) as db, db:
+            db.execute('INSERT INTO catalog VALUES (?,?,?)', (technical, technical, None))
+            recipes = json.loads(db.execute('SELECT recipe FROM catalog WHERE item=?', (ITEM,)).fetchone()[0])
+            recipes.append({'@amountcrafted': '3', '@silver': '23',
+                            'craftresource': [{'@uniquename': DUMP_ID, '@count': '5'}]})
+            db.execute('UPDATE catalog SET recipe=? WHERE item=?', (json.dumps(recipes), ITEM))
+            db.execute('INSERT INTO quotes VALUES (?,?,1,?,?,?,?)',
+                       (MATERIAL, 'Bridgewatch', 'sell_price_min', stamp(-0.2), 11, stamp(-0.1)))
+        self.assertEqual(self.get('catalog')['total'], 2)
+        self.assertEqual(self.get('catalog', q='t4_untranslated')['items'][0]['item'], technical)
+        result = self.send('craft', item=ITEM, recipe_index=1, batches=2, material_prices={MATERIAL: 11})
+        self.assertEqual((result['recipe_index'], result['output_quantity']), (1, 6))
+        self.assertEqual(result['recipe_options'][1], dict(index=1, output_quantity=3, silver_cost=23,
+                         materials=[dict(item=MATERIAL, quantity=5, name_ru='Необычный слиток')]))
+        ranked = self.get('craft-rankings', sell_city='Martlock')['items']
+        self.assertEqual({row['recipe_index'] for row in ranked}, {0, 1})
+        self.assertTrue(all(row['recipe_options'] == result['recipe_options'] for row in ranked))
+        self.assertTrue(all(row['confirmed_quantity'] is None for row in ranked))
 
     def test_backtest_target_incidence_is_not_a_signal(self):
         with closing(sqlite3.connect(self.db_path)) as db, db:

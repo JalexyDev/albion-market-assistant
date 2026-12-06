@@ -27,29 +27,40 @@ class _CraftScreenState extends State<CraftScreen> {
   int quality = 1;
   int recipe = 0;
   int recipeCount = 1;
+  List<Json> recipeOptions = [];
   bool focus = false;
   bool premium = true;
   String? error;
   Future<Json>? result;
-  late Future<Json> bonuses = widget.api.get('bonuses');
+  late Future<Json> bonuses = fetchBonuses();
   late Future<Json> rankings = fetchRankings();
+
+  Future<Json> fetchBonuses() => widget.api.get('bonuses')..ignore();
 
   Future<Json> fetchRankings() => widget.api.get('craft-rankings', {
         'city': city,
         'quality': quality,
         'premium': premium,
         'limit': 20,
-      });
+      })
+        ..ignore();
 
   @override
   void didUpdateWidget(CraftScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (widget.selection != oldWidget.selection && widget.selection != null) {
-      item = widget.selection;
-      recipe = 0;
-      recipeCount = 1;
+      selectItem(widget.selection!);
       result = null;
+      error = null;
     }
+  }
+
+  void selectItem(MarketItem selection, {Json? recommendation}) {
+    item = selection;
+    recipe = number(recommendation?['recipe_index'])?.toInt() ?? 0;
+    recipeOptions = objects(recommendation?['recipe_options']);
+    recipeCount = number(recommendation?['recipe_count'])?.toInt() ??
+        (recipeOptions.isEmpty ? 1 : recipeOptions.length);
   }
 
   void edit(VoidCallback change, {bool reload = false}) => setState(() {
@@ -108,7 +119,8 @@ class _CraftScreenState extends State<CraftScreen> {
     }
     setState(() {
       error = null;
-      result = widget.api.post('craft', {
+      late final Future<Json> request;
+      request = widget.api.post('craft', {
         'item': item!.id,
         'city': city,
         'buy_city': buyCity,
@@ -125,11 +137,19 @@ class _CraftScreenState extends State<CraftScreen> {
         if (salePrice != null) 'sale_unit_price': salePrice,
         if (overrides!.isNotEmpty) 'material_prices': overrides,
       }).then((data) {
-        final found = number(data['recipe_count'])?.toInt() ?? 1;
-        if (mounted && found > 0 && found != recipeCount)
-          setState(() => recipeCount = found);
+        if (mounted && identical(result, request)) {
+          final options = objects(data['recipe_options']);
+          final found = number(data['recipe_count'])?.toInt();
+          if (found != null || options.isNotEmpty) {
+            setState(() {
+              if (found != null && found > 0) recipeCount = found;
+              if (options.isNotEmpty) recipeOptions = options;
+            });
+          }
+        }
         return data;
       });
+      result = request..ignore();
     });
   }
 
@@ -164,12 +184,9 @@ class _CraftScreenState extends State<CraftScreen> {
                       widget.api,
                       craftableOnly: true,
                     );
-                    if (selected != null && mounted)
-                      edit(() {
-                        item = selected;
-                        recipe = 0;
-                        recipeCount = 1;
-                      });
+                    if (selected != null && mounted) {
+                      edit(() => selectItem(selected));
+                    }
                   },
                   icon: item == null
                       ? const Icon(Icons.search)
@@ -246,18 +263,37 @@ class _CraftScreenState extends State<CraftScreen> {
                       decimal: true,
                       onChanged: (_) => edit(() {}),
                     ),
-                    if (recipeCount > 1)
-                      Select(
-                        label: 'Рецепт',
-                        value: recipe,
-                        options: {
-                          for (var i = 0; i < recipeCount; i++)
-                            i: 'Вариант ${i + 1}',
-                        },
-                        onChanged: (value) => edit(() => recipe = value),
-                      ),
                   ],
                 ),
+                if (recipeCount > 1 || recipeOptions.length > 1) ...[
+                  const SizedBox(height: 16),
+                  Text('Рецепт', style: Theme.of(context).textTheme.titleSmall),
+                  RadioGroup<int>(
+                    groupValue: recipe,
+                    onChanged: (value) {
+                      if (value != null) edit(() => recipe = value);
+                    },
+                    child: Column(
+                      children: [
+                        if (recipeOptions.isEmpty)
+                          for (var index = 0; index < recipeCount; index++)
+                            RadioListTile<int>(
+                              contentPadding: EdgeInsets.zero,
+                              value: index,
+                              title: Text('Рецепт ${index + 1}'),
+                            ),
+                        for (final option in recipeOptions)
+                          if (number(option['index']) case final index?)
+                            RadioListTile<int>(
+                              contentPadding: EdgeInsets.zero,
+                              value: index.toInt(),
+                              title: Text(_recipeMaterials(option)),
+                              subtitle: Text(_recipeOutput(option)),
+                            ),
+                      ],
+                    ),
+                  ),
+                ],
                 const SizedBox(height: 10),
                 Fields(
                   children: [
@@ -321,7 +357,9 @@ class _CraftScreenState extends State<CraftScreen> {
             title: 'Бонусы производства',
             child: Load(
               future: bonuses,
-              retry: () => setState(() => bonuses = widget.api.get('bonuses')),
+              retry: () => setState(() {
+                bonuses = fetchBonuses();
+              }),
               builder: (data) {
                 final entries = objects(data['entries']);
                 if (entries.isEmpty)
@@ -359,7 +397,9 @@ class _CraftScreenState extends State<CraftScreen> {
             title: 'Выгодный крафт в городе',
             child: Load(
               future: rankings,
-              retry: () => setState(() => rankings = fetchRankings()),
+              retry: () => setState(() {
+                rankings = fetchRankings();
+              }),
               builder: (data) {
                 final rows = objects(data['items']);
                 if (rows.isEmpty)
@@ -368,24 +408,7 @@ class _CraftScreenState extends State<CraftScreen> {
                   );
                 return Column(
                   children: [
-                    for (final entry in rows)
-                      ListTile(
-                        contentPadding: EdgeInsets.zero,
-                        leading: ItemIcon(MarketItem.fromJson(entry)),
-                        title: Text(MarketItem.fromJson(entry).title),
-                        subtitle: Text(
-                          'Цена ${amount(entry['sell_unit'])} · себестоимость ${amount(entry['unit_cost'])} · в день ${amount(entry['daily_volume'])}',
-                        ),
-                        trailing: Text(
-                          percent(entry['roi_pct']),
-                          style: const TextStyle(color: mint),
-                        ),
-                        onTap: () => edit(() {
-                          item = MarketItem.fromJson(entry);
-                          recipe = 0;
-                          recipeCount = 1;
-                        }),
-                      ),
+                    for (final entry in rows) recommendationTile(entry),
                   ],
                 );
               },
@@ -393,6 +416,43 @@ class _CraftScreenState extends State<CraftScreen> {
           ),
         ],
       );
+
+  Widget recommendationTile(Json entry) {
+    final item = MarketItem.fromJson(entry);
+    final options = objects(entry['recipe_options']);
+    final selectedRecipe = options
+        .where((option) => option['index'] == entry['recipe_index'])
+        .firstOrNull;
+    return ListTile(
+      contentPadding: EdgeInsets.zero,
+      leading: ItemIcon(item),
+      title: Text(item.title),
+      subtitle: Text([
+        if (selectedRecipe != null) _recipeMaterials(selectedRecipe),
+        'Цена ${amount(entry['sell_unit'])} · себестоимость ${amount(entry['unit_cost'])} · в день ${amount(entry['daily_volume'])}',
+      ].join('\n')),
+      trailing:
+          Text(percent(entry['roi_pct']), style: const TextStyle(color: mint)),
+      onTap: () => edit(() => selectItem(item, recommendation: entry)),
+    );
+  }
+}
+
+String _recipeMaterials(Json option) {
+  final materials = objects(option['materials']);
+  if (materials.isEmpty) return '${_recipeOutput(option)} за партию';
+  return materials.map((row) {
+    final material = MarketItem.fromJson(row);
+    return '${material.title} × ${amount(row['quantity'])}';
+  }).join(' + ');
+}
+
+String _recipeOutput(Json option) {
+  final silver = number(option['silver_cost']);
+  return [
+    'Выход ${amount(option['output_quantity'])} шт.',
+    if (silver != null && silver > 0) 'серебро ${amount(silver)}',
+  ].join(' · ');
 }
 
 class _CraftResult extends StatelessWidget {

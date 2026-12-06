@@ -57,6 +57,7 @@ class Application:
             '/v1/status': lambda market, query: market.status(query),
             '/v1/catalog': lambda market, query: market.catalog(query),
             '/v1/market': lambda market, query: market.market(query),
+            '/v1/market-comparison': lambda market, query: market.market_comparison(query),
             '/v1/rankings': lambda market, query: market.rankings(query),
             '/v1/opportunities': lambda market, query: market.opportunities(query),
             '/v1/forecast': forecast,

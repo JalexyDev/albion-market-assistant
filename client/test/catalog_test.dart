@@ -1,0 +1,181 @@
+import 'dart:convert';
+
+import 'package:albion_market_assistant/api.dart';
+import 'package:albion_market_assistant/catalog.dart';
+import 'package:albion_market_assistant/ui.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+
+void main() {
+  testWidgets(
+    'wide catalog compares all active cities with one period and lazy quotes',
+    (tester) async {
+      tester.view.physicalSize = const Size(1200, 1400);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final comparisons = <Uri>[];
+      final quotes = <Uri>[];
+      final api = MarketApi(
+        parseEndpoint('http://127.0.0.1:8766'),
+        client: MockClient((request) async {
+          final uri = request.url;
+          switch (uri.path) {
+            case '/v1/catalog':
+              return response({
+                'total': 2,
+                'categories': ['offhands', 'mountskin'],
+                'items': [
+                  {
+                    'item': 'T4_OFF',
+                    'name_ru': 'Щит',
+                    'category': 'offhands',
+                    'tier': 4,
+                  },
+                  {
+                    'item': 'T4_HIDE',
+                    'name_ru': 'Облик',
+                    'category': 'mountskin',
+                    'tier': 4,
+                  },
+                ],
+              });
+            case '/v1/market-comparison':
+              comparisons.add(uri);
+              final start = DateTime.parse(uri.queryParameters['from']!);
+              Json point(int day, int price) => {
+                    'observed_at':
+                        start.add(Duration(days: day)).toIso8601String(),
+                    'avg_price': price,
+                    'volume': 10,
+                  };
+              return response({
+                'cities': [
+                  {
+                    'city': 'Bridgewatch',
+                    'qualities': [
+                      {
+                        'quality': 1,
+                        'granularity_hours': 24,
+                        'history': [
+                          point(1, 100),
+                          point(2, 110),
+                          point(5, 130)
+                        ],
+                      },
+                      {
+                        'quality': 5,
+                        'granularity_hours': 24,
+                        'history': [point(1, 180)],
+                      },
+                    ],
+                  },
+                  {
+                    'city': 'Martlock',
+                    'qualities': [
+                      {
+                        'quality': 2,
+                        'granularity_hours': 24,
+                        'history': [point(1, 150)],
+                      },
+                    ],
+                  },
+                  {'city': 'Thetford', 'qualities': []},
+                ],
+              });
+            case '/v1/market':
+              quotes.add(uri);
+              return response({
+                'quotes': [
+                  {'side': 'sell', 'price': 100, 'freshness': 'fresh'}
+                ],
+              });
+          }
+          throw StateError('Unexpected request ${request.url}');
+        }),
+      );
+      addTearDown(api.close);
+
+      await tester.pumpWidget(MaterialApp(
+        theme: marketTheme(),
+        home: Scaffold(body: CatalogScreen(api: api)),
+      ));
+      await tester.pumpAndSettle();
+      expect(find.text('T4 · Предметы для второй руки'), findsOneWidget);
+      expect(find.text('T4 · Облики ездовых животных'), findsOneWidget);
+      await tester.tap(find.text('Щит'));
+      await tester.pumpAndSettle();
+
+      expect(comparisons.single.queryParameters['item'], 'T4_OFF');
+      expect(comparisons.single.queryParameters.containsKey('city'), isFalse);
+      expect(
+          comparisons.single.queryParameters.containsKey('quality'), isFalse);
+      expect(quotes, isEmpty);
+      expect(find.text('Средняя цена, серебро'), findsNWidgets(2));
+      expect(find.text('Объём продаж, шт.'), findsNWidgets(2));
+      expect(find.text('Нет продаж за период'), findsOneWidget);
+      expect(find.text('Шедевр'), findsOneWidget);
+
+      final chart = find.byWidgetPredicate(
+        (widget) =>
+            widget is Semantics &&
+            widget.properties.label ==
+                'Средняя цена, серебро. Интервалов с данными: 3.',
+      );
+      final plot =
+          find.descendant(of: chart, matching: find.byType(CustomPaint));
+      expect(plot, paintsExactlyCountTimes(#drawLine, 5));
+      final chartBounds = tester.getRect(chart);
+      Offset at(double fraction) => Offset(
+            chartBounds.left + 52 + (chartBounds.width - 63) * fraction,
+            chartBounds.center.dy,
+          );
+      await tester.tapAt(at(1 / 7));
+      await tester.pumpAndSettle();
+      expect(find.text('Обычное · 100'), findsOneWidget);
+      expect(find.text('Шедевр · 180'), findsOneWidget);
+      await tester.tapAt(at(3.5 / 7));
+      await tester.pumpAndSettle();
+      expect(find.text('Обычное · 100'), findsNothing);
+      expect(find.text('Шедевр · 180'), findsNothing);
+
+      await tester.tap(find.text('Котировки').first);
+      await tester.pumpAndSettle();
+      expect(quotes.single.queryParameters['city'], 'Bridgewatch');
+      expect(quotes.single.queryParameters['from'],
+          comparisons.single.queryParameters['from']);
+      expect(quotes.single.queryParameters['to'],
+          comparisons.single.queryParameters['to']);
+      expect(find.text('Предложение продажи'), findsOneWidget);
+
+      await tester.tap(find.text('Бриджуотч'));
+      await tester.pumpAndSettle();
+      expect(find.text('Средняя цена, серебро'), findsOneWidget);
+      await tester.tap(find.text('1 месяц'));
+      await tester.pumpAndSettle();
+      expect(comparisons, hasLength(2));
+      expect(find.text('Средняя цена, серебро'), findsOneWidget);
+      final parameters = comparisons.last.queryParameters;
+      expect(
+        DateTime.parse(parameters['to']!)
+            .difference(DateTime.parse(parameters['from']!)),
+        const Duration(days: 30),
+      );
+
+      await tester.tap(find.text('Облик'));
+      await tester.pumpAndSettle();
+      expect(comparisons.last.queryParameters['item'], 'T4_HIDE');
+      expect(comparisons.last.queryParameters['from'], parameters['from']);
+      expect(comparisons.last.queryParameters['to'], parameters['to']);
+      expect(find.text('Средняя цена, серебро'), findsNWidgets(2));
+      expect(quotes, hasLength(1));
+      expect(tester.takeException(), isNull);
+    },
+  );
+}
+
+http.Response response(Json data) =>
+    http.Response.bytes(utf8.encode(jsonEncode(data)), 200);

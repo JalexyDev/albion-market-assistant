@@ -5,9 +5,9 @@ from math import ceil
 from statistics import median
 
 if __package__:
-    from .market import CITIES, choice, integer, number, quality, sql_time, string, utc
+    from .market import ACTIVITY_DAYS, CITIES, LISTING_PARTICIPATION, choice, completed_daily_volumes, integer, number, quality, sql_time, string, utc
 else:
-    from market import CITIES, choice, integer, number, quality, sql_time, string, utc
+    from market import ACTIVITY_DAYS, CITIES, LISTING_PARTICIPATION, choice, completed_daily_volumes, integer, number, quality, sql_time, string, utc
 
 MODELS = ('last', 'weekly', 'ema')
 HORIZONS = (7, 14, 30)
@@ -25,12 +25,10 @@ def estimates(points, target_date):
 
 
 def activity(rows, now, position_quantity=None):
-    start = now.date() - timedelta(days=14)
-    days = {utc(row['observed']).date(): row['volume'] for row in rows
-            if start <= utc(row['observed']).date() < now.date()}
-    coverage = len(days) / 14
+    days = completed_daily_volumes(rows, now)
+    coverage = len(days) / ACTIVITY_DAYS
     daily = round(median(days.values()), 2) if days else None
-    batch = max(1, int(daily * 0.1)) if daily and len(days) >= 4 else None
+    batch = max(1, int(daily * LISTING_PARTICIPATION)) if daily and len(days) >= 4 else None
     if batch and position_quantity is not None:
         batch = min(batch, position_quantity)
     return daily, batch, coverage

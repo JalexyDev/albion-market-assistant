@@ -14,18 +14,35 @@ const categoryNames = {
   'armor': 'Доспехи',
   'armors': 'Доспехи',
   'accessories': 'Аксессуары',
+  'artefacts': 'Артефакты',
+  'bags': 'Сумки',
+  'capes': 'Плащи',
+  'craft': 'Предметы для крафта',
+  'crafting': 'Материалы для крафта',
+  'farming': 'Фермерство',
+  'furniture': 'Мебель',
+  'gathering': 'Сбор ресурсов',
+  'head': 'Головные уборы',
   'material': 'Материалы',
   'materials': 'Материалы',
   'resources': 'Ресурсы',
   'resource': 'Ресурсы',
   'consumables': 'Расходники',
   'consumable': 'Расходники',
-  'mount': 'Маунты',
-  'mounts': 'Маунты',
+  'mount': 'Ездовые животные',
+  'mounts': 'Ездовые животные',
+  'mountskin': 'Облики ездовых животных',
+  'offhands': 'Предметы для второй руки',
+  'shoes': 'Обувь',
+  'shopcategories': 'Торговые категории',
   'tool': 'Инструменты',
   'tools': 'Инструменты',
+  'vanity': 'Косметические предметы',
   'other': 'Другое',
 };
+
+String _categoryName(String value) =>
+    categoryNames[value] ?? categoryNames['other']!;
 
 class CatalogScreen extends StatefulWidget {
   const CatalogScreen({
@@ -55,6 +72,9 @@ class CatalogScreenState extends State<CatalogScreen> {
   int enchantment = -1;
   int quality = 0;
   int offset = 0;
+  int period = 1;
+  DateTimeRange? customPeriod;
+  late DateTimeRange range = periodRange(period, customPeriod);
   late Future<CatalogPage> results = fetch();
   late MarketItem? selection = widget.initialItem;
   List<String> categories = [];
@@ -69,7 +89,8 @@ class CatalogScreenState extends State<CatalogScreen> {
         'offset': offset,
       }).then((page) {
         if (page.categories.isNotEmpty && mounted) {
-          setState(() => categories = page.categories);
+          setState(() => categories = [...page.categories]
+            ..sort((a, b) => _categoryName(a).compareTo(_categoryName(b))));
         }
         return page;
       });
@@ -79,6 +100,15 @@ class CatalogScreenState extends State<CatalogScreen> {
         offset = 0;
         results = fetch();
       });
+
+  void changePeriod(int index, DateTimeRange? dates) {
+    if (!mounted) return;
+    setState(() {
+      period = index;
+      customPeriod = dates;
+      range = periodRange(period, customPeriod);
+    });
+  }
 
   void focusSearch() {
     if (selection != null && !searchFocus.hasFocus) {
@@ -145,7 +175,7 @@ class CatalogScreenState extends State<CatalogScreen> {
                       options: {
                         '': 'Все',
                         for (final value in categories)
-                          value: categoryNames[value] ?? value,
+                          value: _categoryName(value),
                       },
                       onChanged: (value) => filter(() => category = value),
                     ),
@@ -184,7 +214,9 @@ class CatalogScreenState extends State<CatalogScreen> {
             padding: 6,
             child: Load(
               future: results,
-              retry: () => setState(() => results = fetch()),
+              retry: () => setState(() {
+                results = fetch();
+              }),
               builder: (page) {
                 if (page.items.isEmpty)
                   return const Empty('Предметы не найдены.');
@@ -200,7 +232,7 @@ class CatalogScreenState extends State<CatalogScreen> {
                             if (item.tier != null)
                               'T${item.tier}${item.enchantment == null || item.enchantment == 0 ? '' : '.${item.enchantment}'}',
                             if (item.category.isNotEmpty)
-                              categoryNames[item.category] ?? item.category,
+                              _categoryName(item.category),
                           ].join(' · '),
                         ),
                         selected: selection?.id == item.id,
@@ -250,10 +282,10 @@ class CatalogScreenState extends State<CatalogScreen> {
   @override
   Widget build(BuildContext context) => CallbackShortcuts(
         bindings: {
-          const SingleActivator(LogicalKeyboardKey.keyF, control: true): () =>
-              searchFocus.requestFocus(),
-          const SingleActivator(LogicalKeyboardKey.keyF, meta: true): () =>
-              searchFocus.requestFocus(),
+          const SingleActivator(LogicalKeyboardKey.keyF, control: true):
+              focusSearch,
+          const SingleActivator(LogicalKeyboardKey.keyF, meta: true):
+              focusSearch,
         },
         child: Focus(
           child: LayoutBuilder(
@@ -304,11 +336,15 @@ class CatalogScreenState extends State<CatalogScreen> {
       );
 
   Widget details(MarketItem item, {required bool heading}) => ItemMarket(
-        key: ValueKey((item.id, quality)),
+        key: ValueKey(item.id),
         api: widget.api,
         item: item,
         quality: quality == 0 ? 1 : quality,
         heading: heading,
+        period: period,
+        customPeriod: customPeriod,
+        range: range,
+        onPeriodChanged: changePeriod,
         onTrade: widget.onTrade,
         onCraft: widget.onCraft,
       );
@@ -321,6 +357,10 @@ class ItemMarket extends StatefulWidget {
     required this.item,
     required this.quality,
     required this.heading,
+    required this.period,
+    required this.customPeriod,
+    required this.range,
+    required this.onPeriodChanged,
     this.onTrade,
     this.onCraft,
   });
@@ -328,6 +368,10 @@ class ItemMarket extends StatefulWidget {
   final MarketItem item;
   final int quality;
   final bool heading;
+  final int period;
+  final DateTimeRange? customPeriod;
+  final DateTimeRange range;
+  final void Function(int, DateTimeRange?) onPeriodChanged;
   final ValueChanged<MarketItem>? onTrade;
   final ValueChanged<MarketItem>? onCraft;
 
@@ -336,27 +380,25 @@ class ItemMarket extends StatefulWidget {
 }
 
 class _ItemMarketState extends State<ItemMarket> {
-  String city = 'Bridgewatch';
-  late int quality = widget.quality;
-  int period = 1;
-  DateTimeRange? custom;
-  late Future<MarketSeries> series = fetch();
+  late Future<List<_CityHistory>> comparison = fetch();
+  final expansionOverrides = <String, bool>{};
 
-  Future<MarketSeries> fetch() {
-    final range = periodRange(period, custom);
-    return widget.api.market(
-      widget.item.id,
-      city,
-      quality,
-      range.start,
-      range.end,
-    );
+  Future<List<_CityHistory>> fetch() async {
+    final result = await widget.api.get('market-comparison', {
+      'item': widget.item.id,
+      'from': widget.range.start.toUtc().toIso8601String(),
+      'to': widget.range.end.toUtc().toIso8601String(),
+    });
+    return objects(result['cities']).map(_CityHistory.fromJson).toList();
   }
 
-  void update(VoidCallback change) => setState(() {
-        change();
-        series = fetch();
-      });
+  @override
+  void didUpdateWidget(ItemMarket oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.range != widget.range || oldWidget.api != widget.api) {
+      comparison = fetch();
+    }
+  }
 
   @override
   Widget build(BuildContext context) => Column(
@@ -389,30 +431,10 @@ class _ItemMarketState extends State<ItemMarket> {
                   ],
                 ),
                 const SizedBox(height: 14),
-                Fields(
-                  children: [
-                    Select(
-                      label: 'Рынок',
-                      value: city,
-                      options: cities,
-                      onChanged: (value) => update(() => city = value),
-                    ),
-                    Select(
-                      label: 'Качество',
-                      value: quality,
-                      options: qualities,
-                      onChanged: (value) => update(() => quality = value),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 10),
                 PeriodControl(
-                  selected: period,
-                  custom: custom,
-                  onChanged: (index, range) => update(() {
-                    period = index;
-                    custom = range;
-                  }),
+                  selected: widget.period,
+                  custom: widget.customPeriod,
+                  onChanged: widget.onPeriodChanged,
                 ),
                 Wrap(
                   spacing: 8,
@@ -437,56 +459,293 @@ class _ItemMarketState extends State<ItemMarket> {
           ),
           const SizedBox(height: 12),
           Load(
-            future: series,
-            retry: () => update(() {}),
+            future: comparison,
+            retry: () => setState(() {
+              comparison = fetch();
+            }),
             builder: (data) {
+              if (data.isEmpty) {
+                return const Surface(
+                  child: Empty('Нет данных о рынках для этого предмета.'),
+                );
+              }
               return Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Surface(
-                    title: 'Продажи за период',
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                  const Surface(
+                    title: 'Продажи по городам',
+                    child: Wrap(
+                      spacing: 16,
+                      runSpacing: 8,
                       children: [
-                        Fields(
-                          children: [
-                            Metric('Средняя цена', amount(data.average)),
-                            MovementValue(data.change, label: 'Изменение цены'),
-                            Metric(
-                              'Отклонение от средней',
-                              percent(data.deviation),
-                            ),
-                            Metric('Продано, шт.', amount(data.volume)),
-                          ],
-                        ),
-                        const SizedBox(height: 14),
-                        if (data.history.isEmpty)
-                          const Empty(
-                            'За выбранный период продаж не наблюдалось.',
-                            icon: Icons.insights,
-                          )
-                        else ...[
-                          SaleChart(
-                            points: data.history,
-                            range: periodRange(period, custom),
-                            volume: false,
-                          ),
-                          const SizedBox(height: 18),
-                          SaleChart(
-                            points: data.history,
-                            range: periodRange(period, custom),
-                            volume: true,
-                          ),
-                        ],
+                        _QualityLabel(1),
+                        _QualityLabel(2),
+                        _QualityLabel(3),
+                        _QualityLabel(4),
+                        _QualityLabel(5),
                       ],
                     ),
                   ),
-                  const SizedBox(height: 12),
-                  Surface(title: 'Котировки', child: _Quotes(data)),
+                  for (final city in data)
+                    Padding(
+                      key: ValueKey(city.city),
+                      padding: const EdgeInsets.only(top: 8),
+                      child: _CityMarket(
+                        city: city,
+                        range: widget.range,
+                        initiallyExpanded:
+                            expansionOverrides[city.city] ?? city.hasSales,
+                        onExpansionChanged: (expanded) =>
+                            expansionOverrides[city.city] = expanded,
+                        item: widget.item,
+                        api: widget.api,
+                        initialQuality: widget.quality,
+                      ),
+                    ),
                 ],
               );
             },
           ),
+        ],
+      );
+}
+
+class _CityHistory {
+  _CityHistory.fromJson(Json row)
+      : city = string(row['city']),
+        histories = objects(row['qualities'])
+            .map(_QualityHistory.fromJson)
+            .where((history) => qualities.containsKey(history.quality))
+            .toList()
+          ..sort((a, b) => a.quality.compareTo(b.quality));
+
+  final String city;
+  final List<_QualityHistory> histories;
+
+  bool get hasSales => histories.any((history) => history.points.isNotEmpty);
+}
+
+class _QualityHistory {
+  _QualityHistory.fromJson(Json row)
+      : quality = number(row['quality'])?.toInt() ?? 0,
+        interval = Duration(
+          hours: math.max(1, number(row['granularity_hours'])?.toInt() ?? 24),
+        ),
+        points = (objects(row['history'])
+            .map(SalePoint.fromJson)
+            .whereType<SalePoint>()
+            .toList()
+          ..sort((a, b) => a.time.compareTo(b.time)));
+
+  final int quality;
+  final Duration interval;
+  final List<SalePoint> points;
+
+  Color get color => _qualityColors[quality]!;
+}
+
+const _qualityColors = {
+  1: Color(0xff8ed9b8),
+  2: Color(0xff7cc9ff),
+  3: Color(0xffefc586),
+  4: Color(0xffd1a8ff),
+  5: Color(0xffffa29a),
+};
+
+class _QualityLabel extends StatelessWidget {
+  const _QualityLabel(this.quality, {this.value});
+
+  final int quality;
+  final String? value;
+
+  @override
+  Widget build(BuildContext context) => Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(Icons.circle, color: _qualityColors[quality], size: 10),
+          const SizedBox(width: 6),
+          Text(
+            value == null
+                ? qualityName(quality)
+                : '${qualityName(quality)} · $value',
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+        ],
+      );
+}
+
+class _CityMarket extends StatelessWidget {
+  const _CityMarket({
+    required this.city,
+    required this.range,
+    required this.initiallyExpanded,
+    required this.onExpansionChanged,
+    required this.item,
+    required this.api,
+    required this.initialQuality,
+  });
+
+  final _CityHistory city;
+  final DateTimeRange range;
+  final bool initiallyExpanded;
+  final ValueChanged<bool> onExpansionChanged;
+  final MarketItem item;
+  final MarketApi api;
+  final int initialQuality;
+
+  @override
+  Widget build(BuildContext context) {
+    final intervals = {
+      for (final history in city.histories)
+        if (history.points.isNotEmpty) history.interval.inHours,
+    };
+    return Surface(
+      padding: 0,
+      child: ExpansionTile(
+        initiallyExpanded: initiallyExpanded,
+        onExpansionChanged: onExpansionChanged,
+        title: Text(cityName(city.city)),
+        subtitle: Text(
+          switch (intervals.length) {
+            0 => 'Нет продаж за период',
+            1 => 'Интервал данных: ${intervals.single} ч',
+            _ => 'Интервал данных зависит от качества',
+          },
+          style: const TextStyle(color: muted),
+        ),
+        childrenPadding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+        children: [
+          if (city.hasSales) ...[
+            if (intervals.length > 1)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 12),
+                child: Wrap(
+                  spacing: 12,
+                  runSpacing: 6,
+                  children: [
+                    for (final history in city.histories)
+                      if (history.points.isNotEmpty)
+                        _QualityLabel(
+                          history.quality,
+                          value: '${history.interval.inHours} ч',
+                        ),
+                  ],
+                ),
+              ),
+            _SaleChart(
+              histories: city.histories,
+              range: range,
+              volume: false,
+            ),
+            const SizedBox(height: 14),
+            _SaleChart(
+              histories: city.histories,
+              range: range,
+              volume: true,
+            ),
+            const SizedBox(height: 10),
+          ],
+          _CityQuotes(
+            item: item,
+            api: api,
+            city: city.city,
+            range: range,
+            initialQuality: initialQuality,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _CityQuotes extends StatefulWidget {
+  const _CityQuotes({
+    required this.item,
+    required this.api,
+    required this.city,
+    required this.range,
+    required this.initialQuality,
+  });
+
+  final MarketItem item;
+  final MarketApi api;
+  final String city;
+  final DateTimeRange range;
+  final int initialQuality;
+
+  @override
+  State<_CityQuotes> createState() => _CityQuotesState();
+}
+
+class _CityQuotesState extends State<_CityQuotes> {
+  late int quality = widget.initialQuality;
+  Future<MarketSeries>? quotes;
+
+  Future<MarketSeries> load() => widget.api.market(
+        widget.item.id,
+        widget.city,
+        quality,
+        widget.range.start,
+        widget.range.end,
+      );
+
+  void fetch() => setState(() {
+        quotes = load();
+      });
+
+  @override
+  void didUpdateWidget(_CityQuotes oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.initialQuality != widget.initialQuality &&
+        quality == oldWidget.initialQuality) {
+      quality = widget.initialQuality;
+      if (quotes != null) quotes = load();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => ExpansionTile(
+        title: const Text('Котировки'),
+        tilePadding: EdgeInsets.zero,
+        childrenPadding: const EdgeInsets.only(bottom: 4),
+        onExpansionChanged: (expanded) {
+          if (expanded && quotes == null) fetch();
+        },
+        children: [
+          Select(
+            label: 'Качество для котировок',
+            value: quality,
+            options: qualities,
+            onChanged: (value) {
+              quality = value;
+              fetch();
+            },
+          ),
+          const SizedBox(height: 10),
+          if (quotes case final request?)
+            Load(
+              future: request,
+              retry: fetch,
+              builder: (data) => Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  _Quotes(data),
+                  if (data.history.isNotEmpty) ...[
+                    const Divider(),
+                    Fields(
+                      minimum: 140,
+                      children: [
+                        Metric('Средняя цена за период', amount(data.average)),
+                        MovementValue(data.change, label: 'Изменение цены'),
+                        Metric(
+                            'Отклонение от средней', percent(data.deviation)),
+                        Metric('Продано за период, шт.', amount(data.volume)),
+                      ],
+                    ),
+                  ],
+                ],
+              ),
+            ),
         ],
       );
 }
@@ -561,72 +820,90 @@ class _Quotes extends StatelessWidget {
   }
 }
 
-class SaleChart extends StatefulWidget {
-  const SaleChart({
-    super.key,
-    required this.points,
+class _SaleChart extends StatefulWidget {
+  const _SaleChart({
+    required this.histories,
     required this.range,
     required this.volume,
   });
-  final List<SalePoint> points;
+
+  final List<_QualityHistory> histories;
   final DateTimeRange range;
   final bool volume;
 
   @override
-  State<SaleChart> createState() => _SaleChartState();
+  State<_SaleChart> createState() => _SaleChartState();
 }
 
-class _SaleChartState extends State<SaleChart> {
-  SalePoint? cursor;
+class _SaleChartState extends State<_SaleChart> {
+  DateTime? cursor;
 
   @override
-  void didUpdateWidget(SaleChart oldWidget) {
+  void didUpdateWidget(_SaleChart oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.points != widget.points) cursor = null;
+    if (oldWidget.histories != widget.histories ||
+        oldWidget.range != widget.range) {
+      cursor = null;
+    }
   }
+
+  num? valueOf(SalePoint point) => widget.volume ? point.volume : point.price;
 
   @override
   Widget build(BuildContext context) {
-    final points =
-        widget.points.where((point) => valueOf(point) != null).toList();
     final label = widget.volume ? 'Объём продаж, шт.' : 'Средняя цена, серебро';
-    if (points.isEmpty)
-      return Text(
-        '$label · нет наблюдений',
-        style: const TextStyle(color: muted),
-      );
+    final valuesAt = <DateTime, List<(_QualityHistory, num)>>{};
+    for (final history in widget.histories) {
+      for (final point in history.points) {
+        if (valueOf(point) case final value?) {
+          (valuesAt[point.time] ??= []).add((history, value));
+        }
+      }
+    }
+    if (valuesAt.isEmpty) {
+      return Text('$label · нет наблюдений',
+          style: const TextStyle(color: muted));
+    }
+    final selection = valuesAt[cursor];
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Text(label, style: Theme.of(context).textTheme.titleSmall),
-        const SizedBox(height: 3),
-        if (cursor case final point?)
-          Text(
-            '${dateText(point.time, time: true)} · ${amount(valueOf(point))}',
-            style: const TextStyle(fontSize: 12, color: gold),
-          ),
+        const SizedBox(height: 5),
         LayoutBuilder(
           builder: (context, constraints) {
             void select(Offset position) {
-              final proportion =
-                  ((position.dx - 52) / math.max(1, constraints.maxWidth - 63))
-                      .clamp(0, 1);
+              final proportion = ((position.dx - _Plot.left) /
+                      math.max(1,
+                          constraints.maxWidth - _Plot.left - _Plot.rightInset))
+                  .clamp(0, 1);
               final target = widget.range.start.millisecondsSinceEpoch +
                   proportion * widget.range.duration.inMilliseconds;
-              final nearest = points.reduce(
-                (a, b) => (a.time.millisecondsSinceEpoch - target).abs() <=
-                        (b.time.millisecondsSinceEpoch - target).abs()
-                    ? a
-                    : b,
-              );
+              DateTime? nearest;
+              num nearestDistance = double.infinity;
+              for (final entry in valuesAt.entries) {
+                final distance =
+                    (entry.key.millisecondsSinceEpoch - target).abs();
+                // Limit snapping to adjacent buckets so gaps remain inspectable.
+                final neighbourhood = entry.value
+                        .map((value) => value.$1.interval.inMilliseconds)
+                        .reduce(math.min) /
+                    2;
+                if (distance <= neighbourhood && distance < nearestDistance) {
+                  nearest = entry.key;
+                  nearestDistance = distance;
+                }
+              }
               if (cursor != nearest) setState(() => cursor = nearest);
             }
 
             return Semantics(
-              label:
-                  '$label. Наблюдений: ${points.length}. Последнее значение: ${amount(valueOf(points.last))}.',
+              label: '$label. Интервалов с данными: ${valuesAt.length}.',
               child: MouseRegion(
                 onHover: (event) => select(event.localPosition),
+                onExit: (_) {
+                  if (cursor != null) setState(() => cursor = null);
+                },
                 child: GestureDetector(
                   behavior: HitTestBehavior.opaque,
                   onTapDown: (event) => select(event.localPosition),
@@ -637,7 +914,7 @@ class _SaleChartState extends State<SaleChart> {
                     width: double.infinity,
                     child: CustomPaint(
                       painter: _Plot(
-                        points,
+                        widget.histories,
                         widget.range,
                         widget.volume,
                         cursor,
@@ -649,103 +926,146 @@ class _SaleChartState extends State<SaleChart> {
             );
           },
         ),
+        if (selection != null) ...[
+          Text(
+            dateText(cursor, time: true),
+            style: const TextStyle(fontSize: 12, color: muted),
+          ),
+          const SizedBox(height: 4),
+          Wrap(
+            spacing: 12,
+            runSpacing: 4,
+            children: [
+              for (final (history, value) in selection)
+                _QualityLabel(history.quality, value: amount(value)),
+            ],
+          ),
+        ],
       ],
     );
   }
-
-  num? valueOf(SalePoint point) => widget.volume ? point.volume : point.price;
 }
 
 class _Plot extends CustomPainter {
-  const _Plot(this.points, this.range, this.volume, this.cursor);
-  final List<SalePoint> points;
+  const _Plot(this.histories, this.range, this.volume, this.cursor);
+
+  static const left = 52.0;
+  static const rightInset = 11.0;
+  final List<_QualityHistory> histories;
   final DateTimeRange range;
   final bool volume;
-  final SalePoint? cursor;
+  final DateTime? cursor;
+
+  num? valueOf(SalePoint point) => volume ? point.volume : point.price;
 
   @override
   void paint(Canvas canvas, Size size) {
-    const left = 52.0;
-    final right = size.width - 11;
+    const top = 9.0;
+    final right = size.width - rightInset;
     final floor = size.height - 20;
     if (right <= left) return;
-    final values = points
-        .map((point) => (volume ? point.volume : point.price)!.toDouble())
-        .toList();
-    final minimum = volume ? 0.0 : values.reduce(math.min);
-    final maximum = values.reduce(math.max);
+    final values = histories
+        .expand((history) => history.points)
+        .map(valueOf)
+        .whereType<num>();
+    if (values.isEmpty) return;
+    final minimum = volume ? 0.0 : values.reduce(math.min).toDouble();
+    final maximum = values.reduce(math.max).toDouble();
     final span = math.max(maximum - minimum, 1.0);
     final width = right - left;
     final duration = math.max(1, range.duration.inMilliseconds);
-    final chartColor = volume ? mint : gold;
-    final stroke = Paint()
-      ..color = chartColor
-      ..strokeWidth = 2;
+    final grid = Paint()..color = line;
 
-    Offset locate(SalePoint point, double value) {
-      final ratio = ((point.time.millisecondsSinceEpoch -
-                  range.start.millisecondsSinceEpoch) /
-              duration)
-          .clamp(0, 1);
-      return Offset(
-        left + width * ratio,
-        floor - (value - minimum) / span * (floor - 9),
-      );
+    double xAt(DateTime time) {
+      final ratio =
+          ((time.millisecondsSinceEpoch - range.start.millisecondsSinceEpoch) /
+                  duration)
+              .clamp(0, 1);
+      return left + width * ratio;
     }
 
-    void label(String text, Offset offset) {
+    void label(String value, double x, double y, {bool rightAligned = false}) {
       final painter = TextPainter(
         text: TextSpan(
-          text: text,
+          text: value,
           style: const TextStyle(fontSize: 10, color: muted),
         ),
         textDirection: TextDirection.ltr,
-      )..layout(maxWidth: 65);
-      painter.paint(canvas, offset);
+      )..layout(maxWidth: 80);
+      painter.paint(canvas, Offset(rightAligned ? x - painter.width : x, y));
       painter.dispose();
     }
 
     for (var tick = 0; tick < 4; tick++) {
-      final y = floor - (floor - 9) * tick / 3;
-      canvas.drawLine(Offset(left, y), Offset(right, y), Paint()..color = line);
-      label(compactAmount(minimum + span * tick / 3), Offset(0, y - 6));
+      final y = floor - (floor - top) * tick / 3;
+      canvas.drawLine(Offset(left, y), Offset(right, y), grid);
+      label(compactAmount(minimum + span * tick / 3), 0, y - 6);
     }
-    label(
-      DateFormat('dd.MM').format(range.start.toLocal()),
-      Offset(left, floor + 4),
+    final dateFormat = DateFormat(
+      range.duration <= const Duration(hours: 36) ? 'dd.MM HH:mm' : 'dd.MM',
     );
-    label(
-      DateFormat('dd.MM').format(range.end.toLocal()),
-      Offset(right - 29, floor + 4),
-    );
-    Offset? previous;
-    for (final (index, point) in points.indexed) {
-      final marker = locate(point, values[index]);
-      if (volume) {
-        canvas.drawLine(
-          Offset(marker.dx, floor),
-          marker,
-          stroke..strokeWidth = 3,
-        );
-      } else {
-        if (previous != null) canvas.drawLine(previous, marker, stroke);
-        canvas.drawCircle(marker, 2.5, stroke);
+    label(dateFormat.format(range.start.toLocal()), left, floor + 4);
+    if (width > 100) {
+      label(dateFormat.format(range.end.toLocal()), right, floor + 4,
+          rightAligned: true);
+    }
+
+    if (cursor case final time?) {
+      final x = xAt(time);
+      canvas.drawLine(Offset(x, top), Offset(x, floor), Paint()..color = muted);
+    }
+
+    final intervalCounts = <DateTime, int>{};
+    final renderedBars = <DateTime, int>{};
+    if (volume) {
+      for (final history in histories) {
+        for (final point in history.points) {
+          if (point.volume != null) {
+            intervalCounts.update(point.time, (count) => count + 1,
+                ifAbsent: () => 1);
+          }
+        }
       }
-      if (cursor == point) {
-        canvas.drawLine(
-          Offset(marker.dx, 9),
-          Offset(marker.dx, floor),
-          Paint()..color = coral,
+    }
+    for (final history in histories) {
+      final stroke = Paint()
+        ..color = history.color
+        ..strokeWidth = volume ? 3 : 2;
+      Offset? previous;
+      DateTime? previousTime;
+      for (final point in history.points) {
+        final value = valueOf(point);
+        if (value == null) {
+          previous = null;
+          previousTime = null;
+          continue;
+        }
+        final marker = Offset(
+          xAt(point.time),
+          floor - (value - minimum) / span * (floor - top),
         );
-        canvas.drawCircle(marker, 4, Paint()..color = coral);
+        if (volume) {
+          final count = intervalCounts[point.time]!;
+          final slot = renderedBars.update(point.time, (index) => index + 1,
+              ifAbsent: () => 0);
+          final x = marker.dx + (slot - (count - 1) / 2) * 4;
+          canvas.drawLine(Offset(x, floor), Offset(x, marker.dy), stroke);
+        } else {
+          if (previous != null &&
+              point.time.difference(previousTime!) <= history.interval) {
+            canvas.drawLine(previous, marker, stroke);
+          }
+          canvas.drawCircle(marker, point.time == cursor ? 4 : 2.5, stroke);
+        }
+        previous = marker;
+        previousTime = point.time;
       }
-      previous = marker;
     }
   }
 
   @override
   bool shouldRepaint(covariant _Plot oldDelegate) =>
-      points != oldDelegate.points ||
+      histories != oldDelegate.histories ||
       range != oldDelegate.range ||
       volume != oldDelegate.volume ||
       cursor != oldDelegate.cursor;

@@ -151,13 +151,7 @@ class _MarketShellState extends State<MarketShell> {
       0 => RankingsScreen(
           api: api,
           onItem: openCatalog,
-          onTrade: (item, buy, sell, quality) => openTrade(TradeSelection(
-            item: item,
-            buyCity: buy,
-            sellCity: sell,
-            sellMode: 'instant',
-            quality: quality,
-          )),
+          onTrade: openTrade,
         ),
       1 => CatalogScreen(
           key: catalogKey,

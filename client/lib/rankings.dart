@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import 'api.dart';
+import 'trades.dart';
 import 'ui.dart';
 
 class RankingsScreen extends StatefulWidget {
@@ -12,7 +13,7 @@ class RankingsScreen extends StatefulWidget {
   });
   final MarketApi api;
   final ValueChanged<MarketItem> onItem;
-  final void Function(MarketItem, String, String, int) onTrade;
+  final ValueChanged<TradeSelection> onTrade;
 
   @override
   State<RankingsScreen> createState() => _RankingsScreenState();
@@ -27,10 +28,15 @@ class _RankingsScreenState extends State<RankingsScreen> {
   bool stale = false;
   bool opportunities = false;
   bool drops = false;
+  bool fewUpdatesFirst = false;
   int target = 30;
   late Future<Json> results = fetch();
-  late Future<Json> status = widget.api.get('status');
+  late Future<Json> status = fetchStatus();
   bool get movementRanking => !opportunities && sort == 'change_pct';
+  bool get observationRanking =>
+      !opportunities && sort == 'price_observation_count';
+
+  Future<Json> fetchStatus() => widget.api.get('status')..ignore();
 
   Future<Json> fetch() {
     if (opportunities) {
@@ -39,19 +45,24 @@ class _RankingsScreenState extends State<RankingsScreen> {
         'quality': quality,
         'limit': 50,
         'max_price_age_days': stale ? 21 : 2,
-      });
+      })
+        ..ignore();
     }
     final range = periodRange(period, custom);
     return widget.api.get('rankings', {
       'city': city,
       'quality': quality,
       'sort': sort,
-      'order': movementRanking && drops ? 'asc' : 'desc',
+      'order':
+          (movementRanking && drops) || (observationRanking && fewUpdatesFirst)
+              ? 'asc'
+              : 'desc',
       'from': range.start.toUtc().toIso8601String(),
       'to': range.end.toUtc().toIso8601String(),
       'include_stale': stale,
       'limit': 50,
-    });
+    })
+      ..ignore();
   }
 
   void change(VoidCallback update) => setState(() {
@@ -63,7 +74,7 @@ class _RankingsScreenState extends State<RankingsScreen> {
   Widget build(BuildContext context) => PageBody(
         title: 'Рынок Albion Asia',
         action: OutlinedButton.icon(
-          onPressed: () => change(() => status = widget.api.get('status')),
+          onPressed: () => change(() => status = fetchStatus()),
           icon: const Icon(Icons.refresh),
           label: const Text('Обновить'),
         ),
@@ -71,7 +82,9 @@ class _RankingsScreenState extends State<RankingsScreen> {
           Surface(
             child: Load(
               future: status,
-              retry: () => setState(() => status = widget.api.get('status')),
+              retry: () => setState(() {
+                status = fetchStatus();
+              }),
               builder: (data) => Fields(
                 minimum: 135,
                 children: [
@@ -130,6 +143,7 @@ class _RankingsScreenState extends State<RankingsScreen> {
                           'change_pct': 'Изменение цены',
                           'deviation_pct': 'Отклонение от средней',
                           'volume': 'Продано, шт.',
+                          'price_observation_count': 'Обновления котировок',
                         },
                         onChanged: (value) => change(() => sort = value),
                       ),
@@ -154,6 +168,21 @@ class _RankingsScreenState extends State<RankingsScreen> {
                       label: const Text('Топ падения'),
                       selected: drops,
                       onSelected: (_) => change(() => drops = true),
+                    ),
+                  ]),
+                ],
+                if (observationRanking) ...[
+                  const SizedBox(height: 10),
+                  Wrap(spacing: 8, runSpacing: 6, children: [
+                    ChoiceChip(
+                      label: const Text('Сначала больше обновлений'),
+                      selected: !fewUpdatesFirst,
+                      onSelected: (_) => change(() => fewUpdatesFirst = false),
+                    ),
+                    ChoiceChip(
+                      label: const Text('Сначала меньше обновлений'),
+                      selected: fewUpdatesFirst,
+                      onSelected: (_) => change(() => fewUpdatesFirst = true),
                     ),
                   ]),
                 ],
@@ -191,7 +220,7 @@ class _RankingsScreenState extends State<RankingsScreen> {
               builder: (data) {
                 final items = objects(data['items']).where((item) {
                   if (movementRanking) {
-                    final change = number(item['change_pct']);
+                    final change = _rankingChange(item);
                     if (change == null || (drops ? change >= 0 : change <= 0))
                       return false;
                   }
@@ -212,9 +241,9 @@ class _RankingsScreenState extends State<RankingsScreen> {
                     (true, _, _) =>
                       'Для этих параметров подходящих маршрутов пока нет.',
                     (_, true, true) =>
-                      'За выбранный период падения цен не наблюдалось.',
+                      'За выбранный период нет данных о падении цен.',
                     (_, true, false) =>
-                      'За выбранный период роста цен не наблюдалось.',
+                      'За выбранный период нет данных о росте цен.',
                     _ => 'За выбранный период нет сопоставимых наблюдений.',
                   });
                 }
@@ -224,9 +253,9 @@ class _RankingsScreenState extends State<RankingsScreen> {
                       _RankingRow(
                         entry,
                         opportunities: opportunities,
+                        quality: quality,
                         onItem: widget.onItem,
-                        onTrade: (item, buy, sell) =>
-                            widget.onTrade(item, buy, sell, quality),
+                        onTrade: widget.onTrade,
                       ),
                   ],
                 );
@@ -237,32 +266,64 @@ class _RankingsScreenState extends State<RankingsScreen> {
       );
 }
 
+num? _rankingChange(Json entry) =>
+    entry['change_status'] == 'insufficient_history'
+        ? null
+        : number(entry['change_pct']);
+
 class _RankingRow extends StatelessWidget {
   const _RankingRow(
     this.entry, {
     required this.opportunities,
+    required this.quality,
     required this.onItem,
     required this.onTrade,
   });
   final Json entry;
   final bool opportunities;
+  final int quality;
   final ValueChanged<MarketItem> onItem;
-  final void Function(MarketItem, String, String) onTrade;
+  final ValueChanged<TradeSelection> onTrade;
 
   @override
   Widget build(BuildContext context) {
     final item = MarketItem.fromJson(entry);
     final buy = string(entry['buy_city']);
     final sell = string(entry['sell_city']);
-    final delta = number(entry['change_pct']);
+    final delta = _rankingChange(entry);
     final old = entry['freshness'] == 'stale' || entry['stale'] == true;
+    final confirmed = number(entry['confirmed_quantity'])?.toInt();
+    final listing = entry['estimated_daily_listing_limit'];
+    final dailyVolume = entry['typical_daily_volume'];
+    final volumeDays = entry['recent_volume_days'];
+    final volumeWindow = entry['recent_volume_window_days'];
+    final historyCount = entry['history_point_count'];
     return ListTile(
       leading: ItemIcon(item),
       title: Text(item.title),
       subtitle: Text(
         opportunities
-            ? 'Покупка в ${cityName(buy)} · ${amount(entry['buy_unit'])}\nПродажа в ${cityName(sell)} · ${amount(entry['sell_unit'])}'
-            : 'От средней ${percent(entry['deviation_pct'])} · продано ${amount(entry['volume'])}${old ? ' · устарело' : ''}',
+            ? [
+                'Покупка в ${cityName(buy)} · ${amount(entry['buy_unit'])}',
+                'Мгновенная продажа в ${cityName(sell)} · ${amount(entry['sell_unit'])}',
+                if (confirmed != null)
+                  'Мгновенно по стакану ${amount(confirmed)} шт.'
+                else
+                  'Объём по стакану неизвестен',
+                if (sell != 'Black Market')
+                  listing == null
+                      ? 'Мало данных для оценки выставления'
+                      : 'Оценка выставления ${amount(listing)} шт./день',
+                if (dailyVolume != null)
+                  'Оборот ${amount(dailyVolume)} шт./день'
+                      '${volumeDays != null && volumeWindow != null ? ' · данные за ${amount(volumeDays)} из ${amount(volumeWindow)} дн.' : ''}',
+              ].join('\n')
+            : [
+                'От средней ${percent(entry['deviation_pct'])} · продано ${amount(entry['volume'])} шт.${old ? ' · устарело' : ''}',
+                'Обновлений котировок ${amount(entry['price_observation_count'])}',
+                if (historyCount != null)
+                  'Точек истории продаж ${amount(historyCount)}',
+              ].join('\n'),
       ),
       trailing: opportunities
           ? Text(
@@ -273,7 +334,16 @@ class _RankingRow extends StatelessWidget {
               ),
             )
           : MovementValue(delta),
-      onTap: () => opportunities ? onTrade(item, buy, sell) : onItem(item),
+      onTap: opportunities
+          ? () => onTrade(TradeSelection(
+                item: item,
+                buyCity: buy,
+                sellCity: sell,
+                sellMode: 'instant',
+                quality: quality,
+                quantity: confirmed?.clamp(1, 1000000).toInt() ?? 1,
+              ))
+          : () => onItem(item),
     );
   }
 }
