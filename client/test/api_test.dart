@@ -6,6 +6,50 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 
 void main() {
+  test('plain HTTP is limited to exact loopback hosts', () {
+    for (final endpoint in [
+      'http://localhost:8766',
+      'http://127.0.0.1:8766',
+      'http://[::1]:8766',
+      'https://market.example',
+    ]) {
+      final api = MarketApi(parseEndpoint(endpoint));
+      api.close();
+    }
+    for (final endpoint in [
+      'http://market.example',
+      'http://192.168.0.12:8766',
+      'http://localhost.example',
+      'http://127.0.0.2:8766',
+      'http://127.1:8766',
+    ]) {
+      expect(() => parseEndpoint(endpoint), throwsFormatException);
+      expect(() => MarketApi(Uri.parse(endpoint), token: 'private'),
+          throwsFormatException);
+    }
+  });
+
+  test('a redirect cannot forward an authenticated mutation', () async {
+    var requests = 0;
+    final api = MarketApi(
+      parseEndpoint('https://market.example'),
+      token: 'private',
+      client: MockClient((request) async {
+        requests++;
+        expect(request.followRedirects, isFalse);
+        expect(request.url.scheme, 'https');
+        return http.Response('', 307,
+            headers: {'Location': 'http://market.example/v1/portfolio'});
+      }),
+    );
+    addTearDown(api.close);
+    await expectLater(
+        api.post('portfolio', {'unit_cost': 3000}),
+        throwsA(isA<ApiException>()
+            .having((error) => error.status, 'status', 307)));
+    expect(requests, 1);
+  });
+
   test(
     'catalog keeps API base path and encodes Russian search and zero filters',
     () async {

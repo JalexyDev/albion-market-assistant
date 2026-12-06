@@ -25,8 +25,14 @@ String defaultEndpoint() {
 
 Uri parseEndpoint(String input) {
   final uri = Uri.tryParse(input.trim());
-  if (uri == null ||
-      !const {'http', 'https'}.contains(uri.scheme) ||
+  if (uri == null) {
+    throw const FormatException('Укажите корректный адрес API.');
+  }
+  return _validateEndpoint(uri);
+}
+
+Uri _validateEndpoint(Uri uri) {
+  if (!const {'http', 'https'}.contains(uri.scheme) ||
       uri.host.isEmpty ||
       uri.hasFragment ||
       uri.hasQuery ||
@@ -34,6 +40,10 @@ Uri parseEndpoint(String input) {
     throw const FormatException(
       'Укажите адрес HTTP или HTTPS без логина и параметров.',
     );
+  }
+  if (uri.scheme == 'http' &&
+      !const {'localhost', '127.0.0.1', '::1'}.contains(uri.host)) {
+    throw const FormatException('Для удалённого сервера используйте HTTPS.');
   }
   return uri;
 }
@@ -49,8 +59,9 @@ class ApiException implements Exception {
 }
 
 class MarketApi {
-  MarketApi(this.endpoint, {this.token = '', http.Client? client})
-      : _client = client ?? http.Client();
+  MarketApi(Uri endpoint, {this.token = '', http.Client? client})
+      : endpoint = _validateEndpoint(endpoint),
+        _client = client ?? http.Client();
 
   final Uri endpoint;
   final String token;
@@ -78,16 +89,19 @@ class MarketApi {
       path: '$base/$resource',
       queryParameters: parameters.isEmpty ? null : parameters,
     );
-    final headers = {
+    final request = http.Request(body == null ? 'GET' : 'POST', uri);
+    request.followRedirects = false;
+    request.headers.addAll({
       'Accept': 'application/json',
       if (token.isNotEmpty) 'Authorization': 'Bearer $token',
       if (body != null) 'Content-Type': 'application/json',
-    };
+    });
+    if (body != null) request.body = jsonEncode(body);
     final http.Response response;
     try {
-      response = await (body == null
-              ? _client.get(uri, headers: headers)
-              : _client.post(uri, headers: headers, body: jsonEncode(body)))
+      response = await _client
+          .send(request)
+          .then(http.Response.fromStream)
           .timeout(const Duration(seconds: 20));
     } on TimeoutException {
       throw const ApiException('Сервер не ответил за 20 секунд.');
@@ -97,6 +111,12 @@ class MarketApi {
       );
     }
     final status = response.statusCode;
+    if (status >= 300 && status < 400) {
+      throw ApiException(
+        'Сервер перенаправляет запрос. Укажите конечный адрес API в настройках.',
+        status: status,
+      );
+    }
     Json payload;
     try {
       final decoded = jsonDecode(utf8.decode(response.bodyBytes));

@@ -185,6 +185,8 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(heuristic['basis'], 'equal_split_heuristic')
         self.assertEqual(sum(slot['quantity'] for slot in heuristic['slots']), 10)
         self.assertEqual({slot['volume_share'] for slot in heuristic['slots']}, {None})
+        self.assertTrue(all('start_hour_utc' not in slot and 'end_hour_utc' not in slot for slot in heuristic['slots']))
+        self.assertEqual([slot['order'] for slot in heuristic['slots']], [1, 2, 3, 4])
         with closing(sqlite3.connect(self.db_path)) as db, db:
             for days in range(1, 6):
                 start = NOW.replace(hour=0) - timedelta(days=days)
@@ -198,6 +200,39 @@ class ServerTest(unittest.TestCase):
         self.assertEqual([slot['quantity'] for slot in schedule['slots']], [1, 2, 3, 4])
         self.assertEqual([slot['start_hour_utc'] for slot in schedule['slots']], [0, 6, 12, 18])
         self.assertEqual(forecast['daily_volume'], 100)
+
+    def test_one_day_market_and_rankings_prefer_intraday_without_double_counting(self):
+        with closing(sqlite3.connect(self.db_path)) as db, db:
+            for quarter, price in enumerate((100, 110, 120, 140), start=1):
+                db.execute('INSERT INTO history VALUES (?,?,1,6,?,?,2,?)',
+                           (ITEM, 'Bridgewatch', stamp(-1 + quarter / 4), price, stamp(0)))
+        window = {'from': stamp(-1), 'to': stamp(0), 'city': 'Bridgewatch'}
+        market = self.get('market', item=ITEM, **window)
+        ranking = self.get('rankings', **window)['items'][0]
+        self.assertEqual(market['granularity_hours'], 6)
+        self.assertEqual([point['avg_price'] for point in market['history']], [100, 110, 120, 140])
+        self.assertEqual((market['change_pct'], market['volume']), (40.0, 8))
+        self.assertEqual((ranking['change_pct'], ranking['volume'], ranking['granularity_hours']), (40.0, 8, 6))
+        with closing(sqlite3.connect(self.db_path)) as db, db:
+            db.execute('DELETE FROM history WHERE hours=6 AND observed<?', (stamp(0),))
+        market = self.get('market', item=ITEM, **window)
+        self.assertEqual(len(market['history']), 1)
+        self.assertIsNone(market['change_pct'])
+        self.assertEqual(self.get('rankings', **window)['items'], [])
+
+    def test_backtest_target_incidence_is_not_a_signal(self):
+        with closing(sqlite3.connect(self.db_path)) as db, db:
+            db.execute('UPDATE history SET price=100')
+            db.execute('UPDATE history SET price=200 WHERE observed>=?', (stamp(-4),))
+            db.execute('DELETE FROM history_revisions')
+        result = self.get('forecast', item=ITEM, city='Bridgewatch', target_price=150)
+        seven = result['backtest']['horizons'][0]
+        self.assertGreater(seven['target_observed_windows'], 0)
+        self.assertGreater(seven['target_observed_hits'], 0)
+        self.assertEqual(seven['signal_count'], 0)
+        self.assertEqual(seven['target_hits'], 0)
+        self.assertIsNone(result['horizons'][0]['target_hit_rate'])
+        self.assertGreater(result['horizons'][0]['target_incidence_rate'], 0)
 
     def test_intraday_cursor_is_independent_and_retries(self):
         response = [dict(item_id=ITEM, location='Bridgewatch', quality=1, data=[

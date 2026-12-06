@@ -397,6 +397,7 @@ class ForecastView extends StatelessWidget {
     final backtest = object(data['backtest']);
     final validations = objects(backtest['horizons']);
     final scenario = object(data['scenario_90d']);
+    final hasTarget = data['target_price'] != null;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -421,10 +422,14 @@ class ForecastView extends StatelessWidget {
               '${horizon['status'] == 'insufficient_evidence' ? 'непроверенный ориентир' : 'цена'} '
               '${amount(horizon['predicted_price'])}',
             ),
-            subtitle: Text(
-              'Достижение рыночной цели ${probability(horizon['target_hit_rate'])} · наблюдений ${amount(horizon['samples'])}'
-              '${horizon['status'] == 'insufficient_evidence' ? ' · мало данных' : ''}',
-            ),
+            subtitle: Text([
+              if (hasTarget) ...[
+                'Достижение рыночной цели ${probability(horizon['target_incidence_rate'])}',
+                'После сигнала последней цены ${probability(horizon['target_hit_rate'])} · сигналов с исходом ${amount(horizon['samples'])}',
+              ] else
+                'Проверенных цен ${amount(horizon['samples'])}',
+              if (horizon['status'] == 'insufficient_evidence') 'Мало данных',
+            ].join('\n')),
           ),
         if (validations.isNotEmpty)
           ExpansionTile(
@@ -437,7 +442,11 @@ class ForecastView extends StatelessWidget {
                   title: Text(
                       '${amount(row['days'])} дн. · покрытие ${probability(row['coverage'])}'),
                   subtitle: Text([
-                    'Срезов ${amount(row['samples'])} · Сигналов ${amount(row['signal_count'])} · Попаданий ${amount(row['target_hits'])}',
+                    'Окон проверки ${amount(row['eligible_origins'])} · проверенных цен ${amount(row['samples'])}',
+                    if (hasTarget) ...[
+                      'Достижения цели ${amount(row['target_observed_hits'])} из ${amount(row['target_observed_windows'])} окон с данными',
+                      'Сигналов последней цены ${amount(row['signal_count'])} · с исходом ${amount(row['signal_samples'])} · достигли цели ${amount(row['target_hits'])}',
+                    ],
                     'Средняя абсолютная ошибка, серебро',
                     'Последняя цена ${amount(object(row['mae'])['last'])} · сезонность ${amount(object(row['mae'])['weekly'])} · сглаживание ${amount(object(row['mae'])['ema'])}',
                   ].join('\n')),
@@ -471,17 +480,21 @@ class ListingSchedule extends StatelessWidget {
     final observed = schedule['basis'] == 'observed_6h';
     return ExpansionTile(
       tilePadding: EdgeInsets.zero,
-      title: const Text('График выставления'),
+      title:
+          Text(observed ? 'График выставления' : 'Партии по суточному обороту'),
       subtitle: Text(observed
           ? 'Окна UTC · дней с наблюдениями ${amount(schedule['covered_days'])} из ${amount(schedule['window_days'])}'
-          : 'Окна UTC · ориентир по суточному обороту'),
+          : 'Равные партии · время выбираете вы'),
       children: [
-        for (final slot in slots)
+        for (final (index, slot) in slots.indexed)
           ListTile(
             dense: true,
             contentPadding: EdgeInsets.zero,
-            title: Text(
-                '${hour(slot['start_hour_utc'])}–${hour(slot['end_hour_utc'])} UTC'),
+            title: Text(observed &&
+                    slot['start_hour_utc'] is num &&
+                    slot['end_hour_utc'] is num
+                ? '${hour(slot['start_hour_utc'])}–${hour(slot['end_hour_utc'])} UTC'
+                : 'Партия ${amount(slot['order'] ?? index + 1)}'),
             trailing: Text('${amount(slot['quantity'])} шт.'),
           ),
       ],

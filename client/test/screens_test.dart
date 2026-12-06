@@ -20,10 +20,14 @@ void main() {
       home: const Scaffold(
           body: SingleChildScrollView(
               child: ForecastView({
+        'target_price': 3500,
         'horizons': [
           {
             'days': 7,
             'predicted_price': 3400,
+            'target_incidence_rate': 0.75,
+            'target_hit_rate': 0.5,
+            'samples': 2,
             'status': 'insufficient_evidence'
           }
         ],
@@ -34,7 +38,11 @@ void main() {
               'days': 7,
               'coverage': 0.5,
               'samples': 3,
-              'signal_count': 2,
+              'eligible_origins': 6,
+              'target_observed_windows': 4,
+              'target_observed_hits': 3,
+              'signal_count': 3,
+              'signal_samples': 2,
               'target_hits': 1,
               'mae': {'last': 25, 'weekly': 30, 'ema': 20},
             }
@@ -43,25 +51,33 @@ void main() {
         'suggested_schedule': {
           'basis': 'equal_split_heuristic',
           'slots': [
-            {'start_hour_utc': 6, 'end_hour_utc': 12, 'quantity': 3}
+            {'order': 1, 'quantity': 3}
           ],
         },
       }))),
     ));
     expect(find.textContaining('непроверенный ориентир'), findsOneWidget);
-    expect(
-        find.textContaining('ориентир по суточному обороту'), findsOneWidget);
+    expect(find.textContaining('Достижение рыночной цели 75%'), findsOneWidget);
+    expect(find.textContaining('После сигнала последней цены 50%'),
+        findsOneWidget);
     await tester.tap(find.text('Проверка на исторических данных'));
     await tester.pumpAndSettle();
+    expect(find.textContaining('Достижения цели 3 из 4 окон с данными'),
+        findsOneWidget);
+    expect(
+        find.textContaining(
+            'Сигналов последней цены 3 · с исходом 2 · достигли цели 1'),
+        findsOneWidget);
     expect(
         find.textContaining(
             'Последняя цена 25 · сезонность 30 · сглаживание 20'),
         findsOneWidget);
-    final schedule = find.text('График выставления');
+    final schedule = find.text('Партии по суточному обороту');
     await tester.ensureVisible(schedule);
     await tester.tap(schedule);
     await tester.pumpAndSettle();
-    expect(find.text('06:00–12:00 UTC'), findsOneWidget);
+    expect(find.textContaining('UTC'), findsNothing);
+    expect(find.text('Партия 1'), findsOneWidget);
     expect(find.text('3 шт.'), findsOneWidget);
   });
 
@@ -157,8 +173,10 @@ void main() {
               api: api, onItem: (_) {}, onTrade: (item, buy, sell, quality) {}),
         )));
     await tester.pumpAndSettle();
-    expect(find.text('↑ 15%'), findsOneWidget);
-    expect(find.text('↓ 10%'), findsOneWidget);
+    expect(find.byIcon(Icons.arrow_upward), findsOneWidget);
+    expect(find.byIcon(Icons.arrow_downward), findsOneWidget);
+    expect(find.text('15%'), findsOneWidget);
+    expect(find.text('10%'), findsOneWidget);
     expect(find.text('Доски'), findsNothing);
     final checkbox = find.text('Показывать устаревшие');
     await tester.ensureVisible(checkbox);

@@ -223,11 +223,12 @@ class Market:
         items.sort(key=lambda row: (row['name_ru'].casefold(), row['item']))
         return dict(items=items[offset:offset + limit], total=len(items), categories=self.categories())
 
-    def series(self, item, city, qual, start=None, end=None):
-        return list(self.db.execute('''SELECT observed,price,volume,received FROM history
-            WHERE item=? AND city=? AND quality=? AND hours=24 AND observed>=? AND observed<?
+    def series(self, item, city, qual, start=None, end=None, hours=24):
+        observed = 'observed>? AND observed<=?' if hours == 6 else 'observed>=? AND observed<?'
+        return list(self.db.execute(f'''SELECT observed,price,volume,received FROM history
+            WHERE item=? AND city=? AND quality=? AND hours=? AND {observed}
             AND price>0 AND volume>0 ORDER BY observed''',
-            (item, city, qual, start or self.cutoff, end or sql_time(self.now))))
+            (item, city, qual, hours, start or self.cutoff, end or sql_time(self.now))))
 
     def volumes(self, item, city, qual):
         return list(self.db.execute('''SELECT observed,volume FROM history
@@ -276,12 +277,19 @@ class Market:
                 if row:
                     origin.append(dict(side=side, price=row['price'], observed_at=iso(row['observed']),
                                        received_at=iso(row['received']), freshness=freshness(row['observed'], self.now)))
-        rows = self.series(item, city, qual, start, end)
+        granularity = 24
+        rows = []
+        if utc(end) - utc(start) <= timedelta(days=1):
+            rows = self.series(item, city, qual, start, end, hours=6)
+            if rows:
+                granularity = 6
+        if not rows:
+            rows = self.series(item, city, qual, start, end)
         change, deviation, volume, weighted = summarize(rows)
         return dict(item=item, name_ru=item_row['name_ru'], city=city, quality=qual, quotes=quotes,
                     history=[dict(observed_at=iso(r['observed']), avg_price=r['price'], volume=r['volume'],
                                   received_at=iso(r['received'])) for r in rows],
-                    anchor=anchor, change_pct=change, deviation_pct=deviation, volume=volume,
+                    anchor=anchor, change_pct=change, deviation_pct=deviation, volume=volume, granularity_hours=granularity,
                     weighted_avg=weighted, depth={side: self.book(item, city, qual, side) for side in ('buy', 'sell')})
 
     def rankings(self, data):
@@ -291,14 +299,22 @@ class Market:
         order = choice(data, 'order', ('asc', 'desc'), 'desc')
         include_stale = boolean(data, 'include_stale')
         limit = integer(data, 'limit', 50, 1, 250)
+        short = utc(end) - utc(start) <= timedelta(days=1)
+        window = '(h.hours=24 AND h.observed>=? AND h.observed<?)'
+        window_parameters = (start, end)
+        if short:
+            window = f'({window} OR (h.hours=6 AND h.observed>? AND h.observed<=?))'
+            window_parameters += (start, end)
         # Stream in primary-key order to keep working memory proportional to the output.
-        rows = self.db.execute('''SELECT h.item,c.name_ru,h.price,h.volume,h.observed FROM history h
-             JOIN catalog c USING(item) WHERE h.city=? AND h.quality=? AND h.hours=24
-             AND h.observed>=? AND h.observed<? AND h.price>0 AND h.volume>0 ORDER BY h.item,h.observed''',
-             (city, qual, start, end))
+        rows = self.db.execute(f'''SELECT h.item,c.name_ru,h.price,h.volume,h.observed,h.hours FROM history h
+             JOIN catalog c USING(item) WHERE h.city=? AND h.quality=? AND {window}
+             AND h.price>0 AND h.volume>0 ORDER BY h.item,h.hours,h.observed''',
+             (city, qual, *window_parameters))
         items = []
         for item, points in groupby(rows, key=lambda row: row['item']):
             values = list(points)
+            granularity = values[0]['hours']
+            values = [value for value in values if value['hours'] == granularity]
             change, deviation, volume, _ = summarize(values)
             observed = values[-1]['observed']
             age = freshness(observed, self.now)
@@ -306,7 +322,7 @@ class Market:
                 continue
             result = dict(item=item, name_ru=values[0]['name_ru'], city=city, quality=qual,
                           change_pct=change, deviation_pct=deviation, volume=volume,
-                          observed_at=iso(observed), freshness=age)
+                          observed_at=iso(observed), freshness=age, granularity_hours=granularity)
             if result[sort] is not None:
                 items.append(result)
         items.sort(key=lambda row: (row[sort] * (-1 if order == 'desc' else 1), row['item']))

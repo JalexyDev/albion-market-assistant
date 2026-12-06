@@ -70,14 +70,13 @@ def suggested_schedule(market, item, city, qual, quantity):
         weights = []
     observed = any(weights)
     if observed:
-        windows = list(zip(hours, [6, 12, 18, 24]))
+        slots = [dict(order=i + 1, start_hour_utc=hours[i], end_hour_utc=hours[i] + 6, quantity=count,
+                      volume_share=round(weights[i] / sum(weights), 4))
+                 for i, count in enumerate(spread(quantity, weights)) if count]
     else:
-        windows = [(8, 13)] if quantity == 1 else [(8, 13), (17, 22)] if quantity < 8 else [(6, 10), (10, 14), (14, 18), (18, 22)]
-        weights = [1] * len(windows)
-    quantities = spread(quantity, weights)
-    slots = [dict(start_hour_utc=window[0], end_hour_utc=window[1], quantity=count,
-                  volume_share=round(weights[i] / sum(weights), 4) if observed else None)
-             for i, (window, count) in enumerate(zip(windows, quantities)) if count]
+        portions = min(quantity, 2) if quantity < 8 else 4
+        slots = [dict(order=i + 1, quantity=count, volume_share=None)
+                 for i, count in enumerate(spread(quantity, [1] * portions))]
     return dict(basis='observed_6h' if observed else 'equal_split_heuristic', timezone='UTC',
                 covered_days=len(complete), window_days=14, slots=slots, total_quantity=quantity)
 
@@ -115,7 +114,8 @@ def forecast(market, data):
     horizons = []
     for horizon in HORIZONS:
         sums = {model: 0.0 for model in MODELS}
-        samples = target_samples = hits = origins = 0
+        signals = {model: dict(issued=0, scored=0, hits=0) for model in MODELS}
+        samples = target_windows = target_outcomes = origins = 0
         for origin in completed:
             target_day = origin + timedelta(days=horizon)
             if target_day >= market.now.date():
@@ -132,29 +132,42 @@ def forecast(market, data):
             if len(known) < 5 or origin - known[-1][0] > timedelta(days=3):
                 continue
             origins += 1
-            if target_day not in points:
-                continue
             expected = estimates(known, target_day)
-            actual = points[target_day][0][2]
-            for model, prediction in expected.items():
-                sums[model] += abs(actual - prediction)
-            samples += 1
-            interval = [points[origin + timedelta(days=i)][0][2] for i in range(1, horizon + 1)
-                        if origin + timedelta(days=i) in points]
-            if target is not None and len(interval) >= ceil(0.7 * horizon):
-                target_samples += 1
-                hits += max(interval) >= target
+            if target_day in points:
+                actual = points[target_day][0][2]
+                for model, prediction in expected.items():
+                    sums[model] += abs(actual - prediction)
+                samples += 1
+            if target is not None:
+                interval = [points[origin + timedelta(days=i)][0][2] for i in range(1, horizon + 1)
+                            if origin + timedelta(days=i) in points]
+                has_outcome = len(interval) >= ceil(0.7 * horizon)
+                hit = has_outcome and max(interval) >= target
+                target_windows += has_outcome
+                target_outcomes += hit
+                for model, prediction in expected.items():
+                    if prediction >= target:
+                        signals[model]['issued'] += 1
+                        signals[model]['scored'] += has_outcome
+                        signals[model]['hits'] += hit
         metrics = {model: round(sums[model] / samples, 2) if samples else None for model in MODELS}
         best = min(MODELS, key=lambda model: sums[model]) if samples >= 5 else 'last'
         expected = estimates(current, market.now.date() + timedelta(days=horizon))
         prediction = expected.get(best)
         adequate = bool(current and (market.now.date() - current[-1][0]).days <= 3 and samples >= 5)
+        baseline = signals['last']
+        incidence = round(target_outcomes / target_windows, 3) if target_windows else None
         horizons.append(dict(days=horizon, predicted_price=round(prediction) if prediction is not None else None,
-                             target_hit_rate=round(hits / target_samples, 3) if target_samples >= 5 else None,
-                             samples=target_samples if target is not None else samples, model=best,
+                             target_hit_rate=round(baseline['hits'] / baseline['scored'], 3)
+                             if baseline['scored'] >= 5 else None,
+                             target_incidence_rate=incidence, signal_model='last',
+                             samples=baseline['scored'] if target is not None else samples, model=best,
                              status='validated' if adequate else 'insufficient_evidence'))
         validated.append(dict(days=horizon, samples=samples, eligible_origins=origins, mae=metrics,
-                              signal_count=target_samples, target_hits=hits,
+                              signal_count=baseline['issued'], signal_samples=baseline['scored'],
+                              target_hits=baseline['hits'], signal_model='last', model_signals=signals,
+                              target_observed_windows=target_windows, target_observed_hits=target_outcomes,
+                              target_incidence_rate=incidence,
                               coverage=round(samples / origins, 3) if origins else 0))
     prices = sorted(value for _, value in current[-30:])
     scenario = None if len(prices) < 5 else dict(days=90, low=prices[len(prices) // 10],

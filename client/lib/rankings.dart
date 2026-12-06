@@ -228,7 +228,7 @@ class _RankingRow extends StatelessWidget {
       title: Text(item.title),
       subtitle: Text(
         opportunities
-            ? '${cityName(buy)} → ${cityName(sell)}\n${amount(entry['buy_unit'])} → ${amount(entry['sell_unit'])}'
+            ? 'Покупка в ${cityName(buy)} · ${amount(entry['buy_unit'])}\nПродажа в ${cityName(sell)} · ${amount(entry['sell_unit'])}'
             : 'От средней ${percent(entry['deviation_pct'])} · продано ${amount(entry['volume'])}${old ? ' · устарело' : ''}',
       ),
       trailing: opportunities
@@ -239,13 +239,7 @@ class _RankingRow extends StatelessWidget {
                 fontWeight: FontWeight.w600,
               ),
             )
-          : Text(
-              movement(delta),
-              style: TextStyle(
-                color: movementColor(delta),
-                fontWeight: FontWeight.w600,
-              ),
-            ),
+          : MovementValue(delta),
       onTap: () => opportunities ? onTrade(item, buy, sell) : onItem(item),
     );
   }

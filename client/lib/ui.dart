@@ -359,12 +359,52 @@ class Metric extends StatelessWidget {
       );
 }
 
-String movement(num? value) => switch (value) {
-      null => '—',
-      > 0 => '↑ ${percent(value)}',
-      < 0 => '↓ ${percent(value.abs())}',
-      _ => '0%',
+class MovementValue extends StatelessWidget {
+  const MovementValue(this.value, {super.key, this.label});
+  final num? value;
+  final String? label;
+
+  @override
+  Widget build(BuildContext context) {
+    final change = value;
+    final color = movementColor(change);
+    final formatted = percent(change?.abs());
+    final (icon, description) = switch (change) {
+      null => (null, 'Нет данных об изменении цены'),
+      > 0 => (Icons.arrow_upward, 'Рост цены на $formatted'),
+      < 0 => (Icons.arrow_downward, 'Падение цены на $formatted'),
+      _ => (null, 'Цена не изменилась'),
     };
+    final result = Semantics(
+      label: description,
+      excludeSemantics: true,
+      child: Row(mainAxisSize: MainAxisSize.min, children: [
+        if (icon != null) ...[
+          Icon(icon, size: label == null ? 16 : 18, color: color),
+          const SizedBox(width: 3),
+        ],
+        Text(formatted,
+            style: TextStyle(
+              color: color,
+              fontWeight: FontWeight.w600,
+              fontSize: label == null ? null : 17,
+            )),
+      ]),
+    );
+    final title = label;
+    return title == null
+        ? result
+        : Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(title, style: const TextStyle(color: muted, fontSize: 12)),
+              const SizedBox(height: 3),
+              result,
+            ],
+          );
+  }
+}
+
 Color movementColor(num? value) => switch (value) {
       null => muted,
       > 0 => mint,

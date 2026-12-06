@@ -451,11 +451,7 @@ class _ItemMarketState extends State<ItemMarket> {
                         Fields(
                           children: [
                             Metric('Средняя цена', amount(data.average)),
-                            Metric(
-                              'Изменение цены',
-                              movement(data.change),
-                              tone: movementColor(data.change),
-                            ),
+                            MovementValue(data.change, label: 'Изменение цены'),
                             Metric(
                               'Отклонение от средней',
                               percent(data.deviation),
