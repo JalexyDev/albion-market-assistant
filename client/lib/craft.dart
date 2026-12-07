@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import 'api.dart';
+import 'price_alerts.dart';
 import 'ui.dart';
 
 class CraftScreen extends StatefulWidget {
@@ -193,6 +194,17 @@ class _CraftScreenState extends State<CraftScreen> {
                       : ItemIcon(item!, size: 27),
                   label: Text(item?.title ?? 'Выбрать предмет с рецептом'),
                 ),
+                if (item case final selected?)
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: WatchPriceButton(
+                      api: widget.api,
+                      item: selected,
+                      city: saleCity,
+                      quality: quality,
+                      premium: premium,
+                    ),
+                  ),
                 const SizedBox(height: 16),
                 Fields(
                   minimum: 155,

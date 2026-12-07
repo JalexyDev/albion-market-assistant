@@ -14,6 +14,7 @@ from pathlib import Path
 import shutil
 import sqlite3
 import ssl
+from threading import Event, Thread
 from urllib.parse import parse_qs, unquote, urlsplit
 
 if __package__:
@@ -21,11 +22,13 @@ if __package__:
     from .forecast import forecast
     from .market import ApiError, Market, market_connection
     from .portfolio import Portfolio
+    from .price_alerts import PriceAlerts
 else:
     from crafting import bonuses, craft, craft_rankings
     from forecast import forecast
     from market import ApiError, Market, market_connection
     from portfolio import Portfolio
+    from price_alerts import PriceAlerts
 
 LOGGER = logging.getLogger(__name__)
 MAX_BODY = 128 * 1024
@@ -53,6 +56,7 @@ class Application:
         if not self.market_path.is_file():
             raise ValueError('market.sqlite3 was not found in the runtime directory')
         self.portfolio = Portfolio(config.runtime / 'portfolio.sqlite3')
+        self.price_alerts = PriceAlerts(self.portfolio)
         self.get_routes = {
             '/v1/status': lambda market, query: market.status(query),
             '/v1/catalog': lambda market, query: market.catalog(query),
@@ -64,13 +68,27 @@ class Application:
             '/v1/bonuses': lambda market, _: bonuses(market),
             '/v1/craft-rankings': craft_rankings,
             '/v1/portfolio': self.portfolio.list,
+            '/v1/price-watches': self.price_alerts.list,
+            '/v1/price-alerts/pending': self.price_alerts.pending,
         }
         self.post_routes = {
             '/v1/trade': lambda market, data: market.trade(data),
             '/v1/craft': craft,
             '/v1/portfolio': lambda market, data: self.portfolio.mutate('open', market, data),
             '/v1/portfolio/close': lambda market, data: self.portfolio.mutate('close', market, data),
+            '/v1/price-watches': self.price_alerts.save,
+            '/v1/price-watches/remove': self.price_alerts.remove,
+            '/v1/price-alerts/delivered': self.price_alerts.delivered,
         }
+
+    def monitor_prices(self, stop):
+        while not stop.is_set():
+            try:
+                with closing(market_connection(self.market_path)) as db:
+                    self.price_alerts.evaluate(Market(db, self.clock()))
+            except (sqlite3.Error, ValueError, KeyError):
+                LOGGER.exception('Price watch evaluation failed')
+            stop.wait(300)
 
     def dispatch(self, method, path, data):
         routes = self.get_routes if method == 'GET' else self.post_routes
@@ -334,10 +352,15 @@ def main():
         if context:
             server.socket = context.wrap_socket(server.socket, server_side=True)
         LOGGER.info('Listening on %s:%s', args.host, args.port)
+        stop = Event()
+        monitor = Thread(target=server.app.monitor_prices, args=(stop,), name='price-watches', daemon=True)
+        monitor.start()
         try:
             server.serve_forever()
         except KeyboardInterrupt:
             pass
+        finally:
+            stop.set()
 
 
 if __name__ == '__main__':

@@ -7,6 +7,7 @@ import 'catalog.dart';
 import 'craft.dart';
 import 'endpoint_store.dart' as store;
 import 'portfolio.dart';
+import 'price_alerts.dart';
 import 'rankings.dart';
 import 'trades.dart';
 import 'ui.dart';
@@ -218,6 +219,14 @@ class _MarketShellState extends State<MarketShell> {
                   ],
                 ),
                 actions: [
+                  IconButton(
+                    tooltip: 'Отслеживание цен',
+                    icon: const Icon(Icons.notifications_outlined),
+                    onPressed: () => Navigator.of(context).push<void>(
+                      MaterialPageRoute(
+                          builder: (_) => PriceWatchesScreen(api: current)),
+                    ),
+                  ),
                   IconButton(
                     tooltip: 'Настройки сервера',
                     icon: const Icon(Icons.settings_outlined),

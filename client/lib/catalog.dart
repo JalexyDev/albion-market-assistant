@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:intl/intl.dart' show DateFormat;
 
 import 'api.dart';
+import 'price_alerts.dart';
 import 'trades.dart';
 import 'ui.dart';
 
@@ -478,6 +479,12 @@ class _ItemMarketState extends State<ItemMarket> {
                   spacing: 8,
                   runSpacing: 4,
                   children: [
+                    WatchPriceButton(
+                      api: widget.api,
+                      item: widget.item,
+                      city: widget.activeCity,
+                      quality: widget.quality,
+                    ),
                     if (widget.onTrade != null)
                       TextButton.icon(
                         onPressed: () => widget.onTrade!(TradeSelection(

@@ -8,7 +8,7 @@ import sqlite3
 import tempfile
 import threading
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 
 from api import Application, Config, create_server
@@ -101,6 +101,56 @@ class ServerTest(unittest.TestCase):
         routes = self.get('opportunities')['items']
         self.assertTrue(any(row['depth_status'] == 'full' and row['confirmed_quantity'] == 3
                             and row['calculated_quantity'] == 1 for row in routes))
+
+    def test_price_watch_requires_a_fresh_fill_and_deduplicates_crossings(self):
+        def update_book(*levels, observed=-0.2):
+            with closing(sqlite3.connect(self.db_path)) as db, db:
+                store_depth(db, [dict(item_id=ITEM, city='Black Market', quality=1, sell=[],
+                                      buy=[dict(price=price, amount=qty, updated_at=stamp(observed))
+                                           for price, qty in levels])], [ITEM], stamp(0))
+
+        def evaluate():
+            stop = Mock(spec=threading.Event)
+            stop.is_set.side_effect = (False, True)
+            self.app.monitor_prices(stop)
+            stop.wait.assert_called_once_with(300)
+
+        rule = dict(item=ITEM, city='Black Market', quantity=3, premium=True)
+        update_book((200, 1))
+        watch_id = self.send('price-watches', **rule)['id']
+        self.assertEqual(self.get('price-watches')['watches'][0]['status'], 'low_volume')
+        self.assertEqual(self.get('price-alerts/pending')['alerts'], [])
+        update_book((200, 1), (160, 2))
+        evaluate()
+        self.assertEqual(self.get('price-watches')['watches'][0]['status'], 'no_history')
+        with closing(sqlite3.connect(self.db_path)) as db, db:
+            db.executemany('INSERT INTO history VALUES (?,?,1,24,?,?,?,?)', [
+                (ITEM, 'Black Market', stamp(-days).split('T')[0] + 'T00:00:00', price, volume, stamp(-days + 1))
+                for days, price, volume in [(1, 100, 40), (2, 95, 1), (3, 140, 1)]])
+        evaluate()
+        alert, = self.get('price-alerts/pending')['alerts']
+        self.assertEqual((alert['name_ru'], alert['growth_pct'], alert['proceeds']), ('Стальные доспехи', 73.333, 499))
+        self.assertEqual(self.send('price-watches', **rule)['id'], watch_id)
+        self.app = Application(self.app.config, clock=lambda: NOW)
+        evaluate()
+        self.assertEqual(self.get('price-alerts/pending')['alerts'], [alert])
+        self.send('price-alerts/delivered', ids=[alert['id']])
+        self.send('price-alerts/delivered', ids=[alert['id']])
+        self.assertEqual(self.get('price-alerts/pending')['alerts'], [])
+        update_book((500, 100), observed=-3)
+        evaluate()
+        self.assertEqual(self.get('price-watches')['watches'][0]['status'], 'no_orders')
+        update_book((190, 3), observed=-0.15)
+        evaluate()
+        self.assertEqual(self.get('price-alerts/pending')['alerts'], [])
+        update_book((110, 3), observed=-0.10)
+        evaluate()
+        update_book((195, 3), observed=-0.05)
+        evaluate()
+        self.assertEqual(len(self.get('price-alerts/pending')['alerts']), 1)
+        self.send('price-watches/remove', id=watch_id)
+        self.assertEqual(self.get('price-alerts/pending')['alerts'], [])
+        self.assertEqual(len(self.get('price-watches')['alerts']), 2)
 
     def test_craft_return_caps_and_fees(self):
         result = self.send('craft', item=ITEM, city='Bridgewatch', batches=2, focus=True,
