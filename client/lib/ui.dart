@@ -44,6 +44,100 @@ ThemeData marketTheme() => ThemeData(
       ),
     );
 
+Widget marketDialogTheme(BuildContext context, Widget? child) {
+  const scheme = ColorScheme.light(
+    surface: Color(0xffdfbd99),
+    onSurface: Color(0xff302017),
+    onSurfaceVariant: Color(0xff553a2c),
+    primary: Color(0xff792e31),
+    onPrimary: Color(0xffffe8c9),
+    primaryContainer: Color(0xfff4d8b6),
+    onPrimaryContainer: Color(0xff42251d),
+    outline: Color(0xff785640),
+    outlineVariant: Color(0xffac8565),
+    error: Color(0xff8c242e),
+  );
+  const fieldBorder = OutlineInputBorder(
+    borderRadius: BorderRadius.all(Radius.circular(6)),
+    borderSide: BorderSide(color: Color(0xff956e52)),
+  );
+  return Theme(
+    data: ThemeData.from(colorScheme: scheme, useMaterial3: true).copyWith(
+      platform: Theme.of(context).platform,
+      scaffoldBackgroundColor: scheme.surface,
+      dialogTheme: const DialogThemeData(
+        backgroundColor: Color(0xffdfbd99),
+        surfaceTintColor: Colors.transparent,
+        insetPadding: EdgeInsets.symmetric(horizontal: 16, vertical: 18),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.all(Radius.circular(12)),
+          side: BorderSide(color: Color(0xff997054), width: 2),
+        ),
+      ),
+      inputDecorationTheme: const InputDecorationTheme(
+        fillColor: Color(0xfff2d7b7),
+        filled: true,
+        border: fieldBorder,
+        enabledBorder: fieldBorder,
+        contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 13),
+      ),
+      datePickerTheme: const DatePickerThemeData(
+        backgroundColor: Color(0xffdfbd99),
+        rangePickerBackgroundColor: Color(0xffdfbd99),
+        rangePickerHeaderBackgroundColor: Color(0xff553a2c),
+        rangePickerHeaderForegroundColor: Color(0xffffe8c9),
+        rangeSelectionBackgroundColor: Color(0xfff4d8b6),
+      ),
+    ),
+    child: child!,
+  );
+}
+
+Future<T?> showMarketDialog<T>({
+  required BuildContext context,
+  required WidgetBuilder builder,
+  bool barrierDismissible = true,
+}) =>
+    showDialog<T>(
+      context: context,
+      barrierDismissible: barrierDismissible,
+      builder: (dialogContext) =>
+          marketDialogTheme(dialogContext, Builder(builder: builder)),
+    );
+
+class MarketSwitch extends StatelessWidget {
+  const MarketSwitch({
+    super.key,
+    required this.label,
+    required this.value,
+    required this.onChanged,
+  });
+
+  final String label;
+  final bool value;
+  final ValueChanged<bool> onChanged;
+
+  @override
+  Widget build(BuildContext context) => MergeSemantics(
+        child: InkWell(
+          borderRadius: BorderRadius.circular(8),
+          excludeFromSemantics: true,
+          onTap: () => onChanged(!value),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 5),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Switch(value: value, onChanged: onChanged),
+                const SizedBox(width: 6),
+                Flexible(child: Text(label)),
+              ],
+            ),
+          ),
+        ),
+      );
+}
+
 const cities = {
   'Bridgewatch': 'Бриджуотч',
   'Fort Sterling': 'Форт-Стерлинг',
@@ -282,12 +376,15 @@ class Empty extends StatelessWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(icon, color: muted, size: 27),
+            Icon(icon,
+                color: Theme.of(context).colorScheme.onSurfaceVariant,
+                size: 27),
             const SizedBox(height: 7),
             Text(
               message,
               textAlign: TextAlign.center,
-              style: const TextStyle(color: muted),
+              style: TextStyle(
+                  color: Theme.of(context).colorScheme.onSurfaceVariant),
             ),
             if (retry != null)
               TextButton.icon(
@@ -514,6 +611,7 @@ class PeriodControl extends StatelessWidget {
                 firstDate: now.subtract(const Duration(days: 90)),
                 lastDate: now,
                 initialDateRange: custom,
+                builder: marketDialogTheme,
               );
               if (range != null) onChanged(-1, range);
             },
@@ -542,7 +640,7 @@ Future<MarketItem?> pickItem(
   MarketApi api, {
   bool craftableOnly = false,
 }) =>
-    showDialog<MarketItem>(
+    showMarketDialog<MarketItem>(
       context: context,
       builder: (_) => Dialog(
         child: SizedBox(
@@ -585,11 +683,12 @@ class _ItemPickerState extends State<ItemPicker> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Text(
-                  'Выберите предмет',
-                  style: Theme.of(context).textTheme.titleMedium,
+                Expanded(
+                  child: Text(
+                    'Выберите предмет',
+                    style: Theme.of(context).textTheme.titleMedium,
+                  ),
                 ),
                 IconButton(
                   onPressed: () => Navigator.pop(context),

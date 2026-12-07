@@ -116,7 +116,7 @@ class _MarketShellState extends State<MarketShell> {
   Future<void> settings() async {
     final current = api;
     if (current == null) return;
-    final values = await showDialog<(Uri, String)>(
+    final values = await showMarketDialog<(Uri, String)>(
       context: context,
       builder: (_) =>
           ServerSettings(endpoint: current.endpoint, token: current.token),
@@ -397,7 +397,11 @@ class _ServerSettingsState extends State<ServerSettings> {
                   padding: const EdgeInsets.only(top: 12),
                   child: Text(
                     message!,
-                    style: TextStyle(color: successful ? mint : coral),
+                    style: TextStyle(
+                      color: successful
+                          ? const Color(0xff32510e)
+                          : Theme.of(context).colorScheme.error,
+                    ),
                   ),
                 ),
             ],

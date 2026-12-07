@@ -121,8 +121,10 @@ void main() {
           body: PortfolioScreen(api: api, onTrade: (value) => selected = value),
         )));
     await tester.pumpAndSettle();
-    expect(find.text('До цели по ROI пока не хватает'), findsOneWidget);
-    await tester.tap(find.text('Premium'));
+    expect(find.text('Прибыль ниже вашей цели'), findsOneWidget);
+    await tester.tap(find.text('Настройки рекомендаций'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Премиум'));
     await tester.pumpAndSettle();
     final button = find.text('Рассчитать продажу');
     await tester.ensureVisible(button);
@@ -659,14 +661,49 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('purchase dialog lays out on a narrow phone', (tester) async {
+  testWidgets('recording a purchase and partial sale fits a narrow phone',
+      (tester) async {
     tester.view.devicePixelRatio = 1;
-    tester.view.physicalSize = const Size(390, 740);
+    tester.view.physicalSize = const Size(360, 740);
     addTearDown(tester.view.resetDevicePixelRatio);
     addTearDown(tester.view.resetPhysicalSize);
+    const item = {'item': 'T4_BAG', 'name_ru': 'Сумка (знаток)'};
+    final open = <Json>[];
+    final sales = <Json>[];
     final api = MarketApi(
       parseEndpoint('http://127.0.0.1:8766'),
-      client: MockClient((_) async => response({'items': [], 'total': 0})),
+      client: MockClient((request) async {
+        if (request.url.path.endsWith('/catalog')) {
+          return response({
+            'items': [item]
+          });
+        }
+        if (request.method == 'POST') {
+          final body = object(jsonDecode(request.body));
+          expect(body['request_id'], isNotEmpty);
+          if (request.url.path.endsWith('/close')) {
+            expect(body['quantity'], 2);
+            expect(body['exit_unit_price'], 5200);
+            final row = open.single;
+            sales.add({
+              ...row,
+              'quantity': 2,
+              'exit_unit_price': 5200,
+              'closed_at': '2026-12-07T00:00:00Z',
+            });
+            row['quantity'] = 1;
+          } else {
+            expect(body['item'], 'T4_BAG');
+            expect(body['quantity'], 3);
+            expect(body['unit_cost'], 4000);
+            open.add({...item, ...body, 'id': 'bag'});
+          }
+          return response({});
+        }
+        final rows =
+            request.url.queryParameters['state'] == 'closed' ? sales : open;
+        return response({'items': rows, 'total': rows.length});
+      }),
     );
     addTearDown(api.close);
     await tester.pumpWidget(MaterialApp(
@@ -678,9 +715,98 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
     expect(find.text('Выбрать предмет'), findsOneWidget);
-    expect(find.text('Количество'), findsOneWidget);
-    expect(find.text('Закупка за шт.'), findsOneWidget);
-    expect(find.text('Сохранить'), findsOneWidget);
+    expect(Theme.of(tester.element(find.byType(AlertDialog))).brightness,
+        Brightness.light);
+    await tester.tap(find.text('Выбрать предмет'));
+    await tester.pumpAndSettle();
+    expect(Theme.of(tester.element(find.byType(ItemPicker))).brightness,
+        Brightness.light);
+    await tester.enterText(
+        find.widgetWithText(TextField, 'Название или ID'), 'сумка');
+    await tester.pumpAndSettle(const Duration(milliseconds: 300));
+    await tester.tap(find.text('Сумка (знаток)'));
+    await tester.pumpAndSettle();
+    Future<void> fill(String label, String value) async {
+      final field = find.widgetWithText(TextField, label);
+      await tester.ensureVisible(field);
+      await tester.enterText(field, value);
+      await tester.pumpAndSettle();
+    }
+
+    await fill('Куплено, шт.', '3');
+    await fill('Цена покупки за шт.', '4000');
+    expect(find.text('Всего потрачено · ${amount(12000)} серебра'),
+        findsOneWidget);
+    await tester.tap(find.text('Сохранить покупку'));
+    await tester.pumpAndSettle();
+    expect(find.text('Сумка (знаток)'), findsOneWidget);
+    expect(find.text('Покупка добавлена'), findsOneWidget);
+
+    final sell = find.text('Записать продажу');
+    await tester.ensureVisible(sell);
+    await tester.tap(sell);
+    await tester.pumpAndSettle();
+    expect(find.text('В наличии 3 шт.'), findsOneWidget);
+    expect(
+        tester
+            .widget<TextField>(find.widgetWithText(TextField, 'Продано, шт.'))
+            .controller!
+            .text,
+        isEmpty);
+    await fill('Продано, шт.', '2');
+    await fill('Цена продажи за шт.', '5200');
+    await tester.tap(find.text('Сохранить продажу'));
+    await tester.pumpAndSettle();
+    expect(open.single['quantity'], 1);
+    expect(find.text('Записать продажу'), findsOneWidget);
+    final history = find.text('История продаж');
+    await tester.ensureVisible(history);
+    await tester.tap(history);
+    await tester.pumpAndSettle();
+    expect(find.text('Доходность до комиссий'), findsOneWidget);
+    expect(find.text('30%'), findsOneWidget);
+  });
+
+  testWidgets(
+      'craft switches stay next to their labels and toggle independently',
+      (tester) async {
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    final api = MarketApi(
+      parseEndpoint('http://127.0.0.1:8766'),
+      client: MockClient((_) async => response({})),
+    );
+    addTearDown(api.close);
+    for (final width in [360.0, 1440.0]) {
+      tester.view.physicalSize = Size(width, 950);
+      await tester.pumpWidget(MaterialApp(
+        key: ValueKey(width),
+        theme: marketTheme(),
+        home: Scaffold(body: CraftScreen(api: api)),
+      ));
+      await tester.pumpAndSettle();
+      final focus = find.text('Фокус');
+      final premium = find.text('Премиум');
+      final toggles = find.byType(Switch);
+      for (final (label, index) in [(focus, 0), (premium, 1)]) {
+        await tester.ensureVisible(label);
+        expect(
+          tester.getTopLeft(label).dx -
+              tester.getTopRight(toggles.at(index)).dx,
+          inInclusiveRange(0, 12),
+        );
+      }
+      await tester.tap(focus);
+      await tester.pumpAndSettle();
+      expect(tester.widget<Switch>(toggles.at(0)).value, isTrue);
+      expect(tester.widget<Switch>(toggles.at(1)).value, isTrue);
+      await tester.tap(premium);
+      await tester.pumpAndSettle();
+      expect(tester.widget<Switch>(toggles.at(0)).value, isTrue);
+      expect(tester.widget<Switch>(toggles.at(1)).value, isFalse);
+      expect(tester.takeException(), isNull);
+    }
   });
 
   for (final width in [360.0, 390.0, 1280.0]) {

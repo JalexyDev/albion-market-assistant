@@ -295,20 +295,20 @@ class _CraftScreenState extends State<CraftScreen> {
                   ),
                 ],
                 const SizedBox(height: 10),
-                Fields(
+                Wrap(
+                  spacing: 16,
+                  runSpacing: 4,
                   children: [
-                    SwitchListTile(
-                      contentPadding: EdgeInsets.zero,
+                    MarketSwitch(
+                      label: 'Фокус',
                       value: focus,
                       onChanged: (value) => edit(() => focus = value),
-                      title: const Text('Focus'),
                     ),
-                    SwitchListTile(
-                      contentPadding: EdgeInsets.zero,
+                    MarketSwitch(
+                      label: 'Премиум',
                       value: premium,
                       onChanged: (value) =>
                           edit(() => premium = value, reload: true),
-                      title: const Text('Premium'),
                     ),
                   ],
                 ),

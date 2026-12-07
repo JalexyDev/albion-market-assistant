@@ -38,12 +38,26 @@ class _PortfolioScreenState extends State<PortfolioScreen> {
       });
 
   Future<void> edit([Json? row]) async {
-    final changed = await showDialog<bool>(
+    final changed = await showMarketDialog<bool>(
       context: context,
       barrierDismissible: false,
       builder: (_) => _PositionDialog(api: widget.api, row: row),
     );
-    if (changed == true && mounted) filter(closed);
+    if (changed != true || !mounted) return;
+    filter(false);
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(row == null ? 'Покупка добавлена' : 'Продажа записана'),
+        action: row == null
+            ? null
+            : SnackBarAction(
+                label: 'История',
+                onPressed: () {
+                  if (mounted) filter(true);
+                },
+              ),
+      ),
+    );
   }
 
   @override
@@ -55,23 +69,34 @@ class _PortfolioScreenState extends State<PortfolioScreen> {
           label: const Text('Добавить покупку'),
         ),
         children: [
+          const Text(
+            'Записывайте покупки из игры. По каждой позиции можно посмотреть, где и каким объёмом её выгоднее продать.',
+            style: TextStyle(color: muted),
+          ),
           Surface(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Wrap(
-                  spacing: 8,
+                Row(
                   children: [
-                    ChoiceChip(
-                      label: const Text('Открытые'),
-                      selected: !closed,
-                      onSelected: (_) => filter(false),
+                    Expanded(
+                      child: SegmentedButton<bool>(
+                        showSelectedIcon: false,
+                        style: const ButtonStyle(
+                          padding: WidgetStatePropertyAll(
+                            EdgeInsets.symmetric(horizontal: 8),
+                          ),
+                        ),
+                        segments: const [
+                          ButtonSegment(value: false, label: Text('В наличии')),
+                          ButtonSegment(
+                              value: true, label: Text('История продаж')),
+                        ],
+                        selected: {closed},
+                        onSelectionChanged: (value) => filter(value.single),
+                      ),
                     ),
-                    ChoiceChip(
-                      label: const Text('Закрытые'),
-                      selected: closed,
-                      onSelected: (_) => filter(true),
-                    ),
+                    const SizedBox(width: 4),
                     IconButton(
                       onPressed: reload,
                       tooltip: 'Обновить портфель',
@@ -79,31 +104,41 @@ class _PortfolioScreenState extends State<PortfolioScreen> {
                     ),
                   ],
                 ),
-                if (!closed) ...[
-                  const SizedBox(height: 12),
-                  Fields(
+                if (!closed)
+                  ExpansionTile(
+                    tilePadding: EdgeInsets.zero,
+                    childrenPadding: const EdgeInsets.only(top: 8),
+                    title: const Text('Настройки рекомендаций'),
+                    subtitle: Text(
+                      'Цель +$target% · ${premium ? 'с премиумом' : 'без премиума'}',
+                    ),
                     children: [
-                      Select(
-                        label: 'Цель ROI',
-                        value: target,
-                        options: {for (var n = 30; n <= 40; n++) n: '$n%'},
-                        onChanged: (value) => setState(() {
-                          target = value;
-                          positions = fetch();
-                        }),
-                      ),
-                      SwitchListTile(
-                        value: premium,
-                        contentPadding: EdgeInsets.zero,
-                        title: const Text('Premium'),
-                        onChanged: (value) => setState(() {
-                          premium = value;
-                          positions = fetch();
-                        }),
+                      Fields(
+                        children: [
+                          Select(
+                            label: 'Цель чистой доходности',
+                            value: target,
+                            options: {for (var n = 30; n <= 40; n++) n: '$n%'},
+                            onChanged: (value) => setState(() {
+                              target = value;
+                              positions = fetch();
+                            }),
+                          ),
+                          Align(
+                            alignment: Alignment.centerLeft,
+                            child: MarketSwitch(
+                              label: 'Премиум',
+                              value: premium,
+                              onChanged: (value) => setState(() {
+                                premium = value;
+                                positions = fetch();
+                              }),
+                            ),
+                          ),
+                        ],
                       ),
                     ],
                   ),
-                ],
               ],
             ),
           ),
@@ -117,8 +152,8 @@ class _PortfolioScreenState extends State<PortfolioScreen> {
                 return Surface(
                   child: Empty(
                     closed
-                        ? 'Закрытых позиций пока нет.'
-                        : 'Добавьте покупку, чтобы сравнить условия продажи.',
+                        ? 'После продажи в игре нажмите «Записать продажу» на карточке предмета. Запись появится здесь.'
+                        : 'В наличии пока пусто. Нажмите «Добавить покупку» и укажите предмет, количество и цену за штуку.',
                   ),
                 );
               final recommendations = object(data['recommendations']);
@@ -199,13 +234,14 @@ class _PositionCard extends StatelessWidget {
     final sale = number(row['exit_unit_price']);
     final quantity = number(row['quantity']);
     final sellCity = recommendation['sell_city'] ?? recommendation['city'];
+    final sellMode = recommendation['sell_mode'];
     final batch =
         number(recommendation['suggested_batch'] ?? recommendation['batch'])
             ?.toInt();
     final decision = switch (recommendation['decision']) {
-      'hold' => 'Подождать · положительная прибыль не найдена',
-      'target_met' => 'Цель по ROI достигнута',
-      'below_target' => 'До цели по ROI пока не хватает',
+      'hold' => 'Подождать: прибыльной продажи пока не видно',
+      'target_met' => 'Цель по доходности достигнута',
+      'below_target' => 'Прибыль ниже вашей цели',
       _ => null,
     };
     return Surface(
@@ -222,19 +258,22 @@ class _PositionCard extends StatelessWidget {
           ),
           Fields(
             children: [
-              Metric('Количество', amount(quantity)),
+              Metric(sale == null ? 'В наличии, шт.' : 'Продано, шт.',
+                  amount(quantity)),
               Metric('Закупка за шт.', amount(purchase)),
+              if (purchase != null && quantity != null)
+                Metric('Вложено серебра', amount(purchase * quantity)),
               if (sale != null) Metric('Продажа за шт.', amount(sale)),
               if (sale != null &&
                   purchase != null &&
                   purchase > 0 &&
                   quantity != null)
                 Metric(
-                  'ROI по введённым ценам',
+                  'Доходность до комиссий',
                   percent((sale - purchase) / purchase * 100),
                 ),
               if (sale != null)
-                Metric('Дата закрытия', dateValue(row['closed_at'])),
+                Metric('Дата продажи', dateValue(row['closed_at'])),
             ],
           ),
           if (onClose != null) ...[
@@ -242,11 +281,14 @@ class _PositionCard extends StatelessWidget {
             Text(
               sellCity == null
                   ? 'Данных для рекомендации по продаже пока нет.'
-                  : 'Маршрут продажи · ${cityName(sellCity)}',
-              style: const TextStyle(color: mint),
+                  : 'Продажа · ${cityName(sellCity)}',
+              style:
+                  Theme.of(context).textTheme.titleSmall?.copyWith(color: gold),
             ),
             if (sellCity != null) ...[
               const SizedBox(height: 7),
+              if (sellModes[sellMode] case final method?)
+                Text(method, style: const TextStyle(color: muted)),
               if (decision != null)
                 Text(decision,
                     style: TextStyle(
@@ -255,13 +297,17 @@ class _PositionCard extends StatelessWidget {
                           : gold,
                     )),
               if (recommendation['status'] == 'indicative')
-                const Text('Объём продажи по котировке не подтверждён.',
-                    style: TextStyle(color: muted)),
+                Text(
+                  sellMode == 'list'
+                      ? 'Объём для ордера оценён по прошлым продажам.'
+                      : 'Заявки на выкуп нужного объёма пока не подтверждены.',
+                  style: const TextStyle(color: muted),
+                ),
               Fields(
                 children: [
                   Metric('Продажа за шт.', amount(recommendation['sell_unit'])),
                   Metric('Чистая прибыль', amount(recommendation['profit'])),
-                  Metric('ROI', percent(recommendation['roi_pct'])),
+                  Metric('Доходность', percent(recommendation['roi_pct'])),
                   Metric(
                     'Размер партии',
                     amount(
@@ -285,7 +331,9 @@ class _PositionCard extends StatelessWidget {
                             sellCity: sellCity is String ? sellCity : null,
                             sellMode: recommendation['sell_mode'] as String?,
                             quality: number(row['quality'])?.toInt(),
-                            quantity: batch != null && batch > 0 ? batch : null,
+                            quantity: batch != null && batch > 0
+                                ? batch
+                                : quantity?.toInt(),
                             acquisition: purchase,
                             premium: premium,
                             roiTarget: roiTarget,
@@ -295,8 +343,8 @@ class _PositionCard extends StatelessWidget {
                 ),
                 TextButton.icon(
                   onPressed: onClose,
-                  icon: const Icon(Icons.check_circle_outline),
-                  label: const Text('Закрыть позицию'),
+                  icon: const Icon(Icons.receipt_long_outlined),
+                  label: const Text('Записать продажу'),
                 ),
               ],
             ),
@@ -318,9 +366,7 @@ class _PositionDialog extends StatefulWidget {
 
 class _PositionDialogState extends State<_PositionDialog> {
   final price = TextEditingController();
-  late final quantity = TextEditingController(
-    text: widget.row?['quantity']?.toString() ?? '1',
-  );
+  late final quantity = TextEditingController(text: closing ? '' : '1');
   MarketItem? item;
   String city = 'Bridgewatch';
   int quality = 1;
@@ -329,6 +375,23 @@ class _PositionDialogState extends State<_PositionDialog> {
   String? lastId;
   Json? lastPayload;
   bool get closing => widget.row != null;
+  int get maxQuantity => number(widget.row?['quantity'])?.toInt() ?? 1000000;
+  int? get count => int.tryParse(quantity.text.trim());
+  num? get unit => parseAmount(price.text);
+
+  String? validate() {
+    if (!closing && item == null) return 'Выберите предмет.';
+    if (count case final value? when value > 0 && value <= maxQuantity) {
+      if (unit case final value? when value.isFinite && value >= 1) return null;
+      return 'Цена за штуку должна быть не меньше 1 серебра.';
+    }
+    return 'Укажите целое количество от 1 до ${amount(maxQuantity)} шт.';
+  }
+
+  void updateForm([VoidCallback? change]) => setState(() {
+        change?.call();
+        error = null;
+      });
 
   @override
   void dispose() {
@@ -339,20 +402,9 @@ class _PositionDialogState extends State<_PositionDialog> {
 
   Future<void> submit() async {
     if (sending) return;
-    final unit = parseAmount(price.text);
-    final count = int.tryParse(quantity.text.trim());
-    final maxCount = number(widget.row?['quantity']);
-    if (unit == null ||
-        !unit.isFinite ||
-        unit <= 0 ||
-        count == null ||
-        count < 1 ||
-        (maxCount != null && count > maxCount) ||
-        (!closing && item == null)) {
-      setState(
-        () => error =
-            'Укажите предмет, положительную цену и допустимое целое количество.',
-      );
+    final problem = validate();
+    if (problem != null) {
+      setState(() => error = problem);
       return;
     }
     final payload = closing
@@ -391,78 +443,120 @@ class _PositionDialogState extends State<_PositionDialog> {
   }
 
   @override
-  Widget build(BuildContext context) => PopScope(
-        canPop: !sending,
-        child: AlertDialog(
-          scrollable: true,
-          title: Text(closing ? 'Закрыть позицию' : 'Добавить покупку'),
-          content: SizedBox(
-            width: 440,
-            child: AbsorbPointer(
-              absorbing: sending,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  if (!closing) ...[
-                    OutlinedButton.icon(
-                      onPressed: () async {
-                        final selected = await pickItem(context, widget.api);
-                        if (mounted && selected != null)
-                          setState(() => item = selected);
-                      },
-                      icon: const Icon(Icons.search),
-                      label: Text(item?.title ?? 'Выбрать предмет'),
-                    ),
-                    const SizedBox(height: 10),
-                  ],
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      if (!closing) ...[
-                        Select(
-                          label: 'Рынок покупки',
-                          value: city,
-                          options: {...cities}..remove('Black Market'),
-                          onChanged: (value) => setState(() => city = value),
-                        ),
-                        const SizedBox(height: 12),
-                        Select(
-                          label: 'Качество',
-                          value: quality,
-                          options: qualities,
-                          onChanged: (value) => setState(() => quality = value),
-                        ),
-                        const SizedBox(height: 12),
-                      ],
-                      NumField(label: 'Количество', controller: quantity),
-                      const SizedBox(height: 12),
-                      NumField(
-                        label: closing ? 'Продажа за шт.' : 'Закупка за шт.',
-                        controller: price,
-                        decimal: true,
-                      ),
-                    ],
+  Widget build(BuildContext context) {
+    final pricePerUnit = unit;
+    final quantityEntered = count;
+    final total = pricePerUnit != null &&
+            pricePerUnit.isFinite &&
+            pricePerUnit >= 1 &&
+            quantityEntered != null &&
+            quantityEntered >= 1 &&
+            quantityEntered <= maxQuantity
+        ? pricePerUnit * quantityEntered
+        : null;
+    final recordedItem = closing ? MarketItem.fromJson(widget.row!) : item;
+    return PopScope(
+      canPop: !sending,
+      child: AlertDialog(
+        scrollable: true,
+        title: Text(closing ? 'Записать продажу' : 'Добавить покупку'),
+        content: SizedBox(
+          width: 440,
+          child: AbsorbPointer(
+            absorbing: sending,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(closing
+                    ? 'Укажите фактические цену и количество. Непроданные предметы останутся в наличии.'
+                    : 'Укажите цену и количество из покупки в игре.'),
+                const SizedBox(height: 12),
+                if (closing) ...[
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: ItemIcon(recordedItem!),
+                    title: Text(recordedItem.title),
+                    subtitle: Text('В наличии ${amount(maxQuantity)} шт.'),
                   ),
-                  if (error != null)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 10),
-                      child: Text(error!, style: const TextStyle(color: coral)),
-                    ),
+                  const SizedBox(height: 8),
                 ],
-              ),
+                if (!closing) ...[
+                  OutlinedButton.icon(
+                    onPressed: () async {
+                      final selected = await pickItem(context, widget.api);
+                      if (mounted && selected != null)
+                        updateForm(() => item = selected);
+                    },
+                    icon: item == null
+                        ? const Icon(Icons.search)
+                        : ItemIcon(item!),
+                    label: Text(item?.title ?? 'Выбрать предмет'),
+                  ),
+                  const SizedBox(height: 10),
+                ],
+                if (!closing) ...[
+                  Select(
+                    label: 'Рынок покупки',
+                    value: city,
+                    options: {...cities}..remove('Black Market'),
+                    onChanged: (value) => updateForm(() => city = value),
+                  ),
+                  const SizedBox(height: 12),
+                  Select(
+                    label: 'Качество',
+                    value: quality,
+                    options: qualities,
+                    onChanged: (value) => updateForm(() => quality = value),
+                  ),
+                  const SizedBox(height: 12),
+                ],
+                NumField(
+                  label: closing ? 'Продано, шт.' : 'Куплено, шт.',
+                  controller: quantity,
+                  onChanged: (_) => updateForm(),
+                ),
+                const SizedBox(height: 12),
+                NumField(
+                  label:
+                      closing ? 'Цена продажи за шт.' : 'Цена покупки за шт.',
+                  controller: price,
+                  decimal: true,
+                  onChanged: (_) => updateForm(),
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  '${closing ? 'Выручка до комиссий' : 'Всего потрачено'} · ${total == null ? '—' : '${amount(total)} серебра'}',
+                  style: Theme.of(context).textTheme.titleSmall,
+                ),
+                if (error != null)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 10),
+                    child: Text(
+                      error!,
+                      style:
+                          TextStyle(color: Theme.of(context).colorScheme.error),
+                    ),
+                  ),
+              ],
             ),
           ),
-          actions: [
-            TextButton(
-              onPressed: sending ? null : () => Navigator.pop(context),
-              child: const Text('Отмена'),
-            ),
-            FilledButton(
-              onPressed: sending ? null : submit,
-              child: Text(sending ? 'Сохранение…' : 'Сохранить'),
-            ),
-          ],
         ),
-      );
+        actions: [
+          TextButton(
+            onPressed: sending ? null : () => Navigator.pop(context),
+            child: const Text('Отмена'),
+          ),
+          FilledButton(
+            onPressed: sending ? null : submit,
+            child: Text(sending
+                ? 'Сохранение…'
+                : closing
+                    ? 'Сохранить продажу'
+                    : 'Сохранить покупку'),
+          ),
+        ],
+      ),
+    );
+  }
 }
