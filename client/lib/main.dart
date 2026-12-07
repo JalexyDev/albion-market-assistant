@@ -226,37 +226,34 @@ class _MarketShellState extends State<MarketShell> {
                   const SizedBox(width: 8),
                 ],
               ),
-              body: DecoratedBox(
-                decoration: parchment,
-                child: SafeArea(
-                  top: false,
-                  child: wide
-                      ? Row(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            NavigationRail(
-                              selectedIndex: destination,
-                              extended: constraints.maxWidth >= 1170,
-                              labelType: constraints.maxWidth >= 1170
-                                  ? NavigationRailLabelType.none
-                                  : NavigationRailLabelType.all,
-                              minExtendedWidth: 175,
-                              onDestinationSelected: navigate,
-                              destinations: [
-                                for (final entry in navigation)
-                                  NavigationRailDestination(
-                                    icon: Icon(entry.$1),
-                                    selectedIcon: Icon(entry.$2),
-                                    label: Text(entry.$3),
-                                  ),
-                              ],
-                            ),
-                            const VerticalDivider(width: 1, color: warmBorder),
-                            Expanded(child: contentStack),
-                          ],
-                        )
-                      : contentStack,
-                ),
+              body: SafeArea(
+                top: false,
+                child: wide
+                    ? Row(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          NavigationRail(
+                            selectedIndex: destination,
+                            extended: constraints.maxWidth >= 1170,
+                            labelType: constraints.maxWidth >= 1170
+                                ? NavigationRailLabelType.none
+                                : NavigationRailLabelType.all,
+                            minExtendedWidth: 175,
+                            onDestinationSelected: navigate,
+                            destinations: [
+                              for (final entry in navigation)
+                                NavigationRailDestination(
+                                  icon: Icon(entry.$1),
+                                  selectedIcon: Icon(entry.$2),
+                                  label: Text(entry.$3),
+                                ),
+                            ],
+                          ),
+                          const VerticalDivider(width: 1, color: warmBorder),
+                          Expanded(child: contentStack),
+                        ],
+                      )
+                    : contentStack,
               ),
               bottomNavigationBar: wide
                   ? null
@@ -298,11 +295,7 @@ class _Mark extends StatelessWidget {
         width: 34,
         height: 34,
         decoration: BoxDecoration(
-          gradient: const LinearGradient(
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight,
-            colors: [accentInk, leather],
-          ),
+          color: accentInk,
           border: Border.all(color: brass),
           borderRadius: BorderRadius.circular(7),
         ),

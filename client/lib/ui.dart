@@ -150,17 +150,10 @@ class Surface extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Material(
-        color: panel,
-        elevation: 1,
-        shadowColor: warmBorder,
-        surfaceTintColor: Colors.transparent,
+        color: paperLight,
         clipBehavior: Clip.antiAlias,
         shape: panelShape,
-        child: Ink(
-          decoration: const ShapeDecoration(
-            shape: panelShape,
-            gradient: panelGradient,
-          ),
+        child: Padding(
           padding: EdgeInsets.all(padding),
           child: title == null
               ? child
@@ -226,6 +219,7 @@ class Select<T> extends StatelessWidget {
         decoration: InputDecoration(labelText: label),
         child: DropdownButtonHideUnderline(
           child: DropdownButton<T>(
+            elevation: 3,
             value: options.containsKey(value) ? value : null,
             isExpanded: true,
             isDense: true,
@@ -448,7 +442,7 @@ class ItemIcon extends StatelessWidget {
         height: size,
         clipBehavior: Clip.antiAlias,
         decoration: BoxDecoration(
-          gradient: panelGradient,
+          color: panel,
           borderRadius: BorderRadius.circular(6),
           border: Border.all(color: warmBorder),
         ),

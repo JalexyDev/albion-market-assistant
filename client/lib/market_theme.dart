@@ -16,20 +16,7 @@ const burgundy = Color(0xff752d32);
 const leather = Color(0xff38261e);
 const brass = Color(0xffd6a96c);
 const cream = Color(0xffffebce);
-
-const parchment = BoxDecoration(
-  gradient: LinearGradient(
-    begin: Alignment.topCenter,
-    end: Alignment.bottomCenter,
-    colors: [paperLight, background, paperEdge],
-    stops: [0, .53, 1],
-  ),
-);
-const panelGradient = LinearGradient(
-  begin: Alignment.topCenter,
-  end: Alignment.bottomCenter,
-  colors: [paperLight, panel],
-);
+const _overlayShadow = Color(0x6638261e);
 
 const controlShape = RoundedRectangleBorder(
   borderRadius: BorderRadius.all(Radius.circular(6)),
@@ -80,6 +67,8 @@ ThemeData marketTheme() {
     appBarTheme: AppBarTheme(
       backgroundColor: leather,
       foregroundColor: cream,
+      elevation: 0,
+      scrolledUnderElevation: 0,
       surfaceTintColor: Colors.transparent,
       shape: const Border(bottom: BorderSide(color: brass, width: 2)),
       titleTextStyle: base.textTheme.titleLarge?.copyWith(
@@ -107,6 +96,7 @@ ThemeData marketTheme() {
     ),
     navigationBarTheme: NavigationBarThemeData(
       backgroundColor: panel,
+      elevation: 0,
       surfaceTintColor: Colors.transparent,
       indicatorColor: burgundy,
       indicatorShape: controlShape,
@@ -165,6 +155,8 @@ ThemeData marketTheme() {
     ),
     dialogTheme: const DialogThemeData(
       backgroundColor: panel,
+      elevation: 4,
+      shadowColor: _overlayShadow,
       surfaceTintColor: Colors.transparent,
       insetPadding: EdgeInsets.symmetric(horizontal: 16, vertical: 18),
       shape: RoundedRectangleBorder(
@@ -174,7 +166,11 @@ ThemeData marketTheme() {
     ),
     datePickerTheme: DatePickerThemeData(
       backgroundColor: panel,
+      elevation: 4,
+      shadowColor: _overlayShadow,
       rangePickerBackgroundColor: paperLight,
+      rangePickerElevation: 4,
+      rangePickerShadowColor: _overlayShadow,
       rangePickerHeaderBackgroundColor: leather,
       rangePickerHeaderForegroundColor: cream,
       rangeSelectionBackgroundColor: _scheme.secondaryContainer,
