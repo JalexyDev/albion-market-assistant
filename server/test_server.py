@@ -1,3 +1,4 @@
+from base64 import b64encode
 import concurrent.futures
 from contextlib import closing
 from dataclasses import replace
@@ -477,7 +478,11 @@ class ServerTest(unittest.TestCase):
 
     def test_http_auth_cors_and_json(self):
         delivery_token = 'delivery-token-over-24-characters'
-        self.app.config = replace(self.app.config, alert_delivery_token=delivery_token)
+        web_root = self.path / 'web'
+        web_root.mkdir()
+        (web_root / 'index.html').write_text('{"web":true}', encoding='utf-8')
+        self.app.config = replace(self.app.config, alert_delivery_token=delivery_token, private_web=True,
+                                  web_root=web_root.resolve())
         with create_server(self.app, '127.0.0.1', 0) as server:
             thread = threading.Thread(target=server.serve_forever)
             thread.start()
@@ -490,10 +495,20 @@ class ServerTest(unittest.TestCase):
 
             try:
                 self.assertEqual(request('GET', '/health')[0], 200)
+                self.assertEqual(request('GET', '/')[0], 401)
                 self.assertEqual(request('GET', '/v1/status')[0], 401)
                 headers = {'Authorization': 'Bearer ' + TOKEN}
+                owner = {'Authorization': 'Basic ' + b64encode(f'albion:{TOKEN}'.encode()).decode()}
+                self.assertEqual(request('GET', '/', owner), (200, {'web': True}))
+                self.assertEqual(request('GET', '/v1/status', owner)[0], 200)
+                self.assertEqual(request('POST', '/v1/price-alerts/delivered',
+                                         {**owner, 'Content-Type':'application/json'}, '{"ids":[1]}')[0], 401)
+                self.assertEqual(request('POST', '/v1/price-alerts/delivered',
+                                         {**owner, 'Origin':'http://localhost', 'Content-Type':'application/json'},
+                                         '{"ids":[1]}')[0], 200)
                 self.assertEqual(request('GET', '/v1/status', headers)[1]['depth_count'], 4)
                 agent = {'Authorization': 'Bearer ' + delivery_token}
+                self.assertEqual(request('GET', '/', agent)[0], 401)
                 self.assertEqual(request('GET', '/v1/price-alerts/pending', agent)[0], 200)
                 self.assertEqual(request('POST', '/v1/price-alerts/delivered',
                                          {**agent, 'Content-Type': 'application/json'}, '{"ids":[1]}')[0], 200)

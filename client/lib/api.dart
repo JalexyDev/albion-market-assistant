@@ -42,7 +42,9 @@ Uri _validateEndpoint(Uri uri) {
     );
   }
   if (uri.scheme == 'http' &&
-      !const {'localhost', '127.0.0.1', '::1'}.contains(uri.host)) {
+      !const {'localhost', '127.0.0.1', '::1'}.contains(uri.host) &&
+      !(kIsWeb && uri.origin == Uri.base.origin) &&
+      !const bool.fromEnvironment('ALBION_ALLOW_REMOTE_HTTP')) {
     throw const FormatException('Для удалённого сервера используйте HTTPS.');
   }
   return uri;

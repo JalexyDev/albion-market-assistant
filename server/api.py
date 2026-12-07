@@ -1,5 +1,6 @@
 """Local HTTP API for the Albion Asia market assistant."""
 import argparse
+from base64 import b64encode
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -47,6 +48,7 @@ class Config:
     token: str | None = None
     web_root: Path | None = None
     alert_delivery_token: str | None = None
+    private_web: bool = False
 
 
 def date_now():
@@ -139,6 +141,12 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError('Duplicate Origin', 'forbidden_origin', 403)
         return origin_headers[0] if origin_headers else None
 
+    def web_authorized(self):
+        headers = self.headers.get_all('Authorization', [])
+        token = self.app.config.token
+        return bool(token and len(headers) == 1 and compare_digest(
+            headers[0].encode(), b'Basic ' + b64encode(f'albion:{token}'.encode())))
+
     def check_access(self, method, path):
         config = self.app.config
         hosts = self.headers.get_all('Host', [])
@@ -156,6 +164,9 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 if ((method, path) in ALERT_DELIVERY_ROUTES and config.alert_delivery_token
                         and compare_digest(header, ('Bearer ' + config.alert_delivery_token).encode())):
+                    return
+                if (config.private_web and self.web_authorized() and
+                        (method in ('GET', 'HEAD') or origin == f'{config.scheme}://{hosts[0].lower()}')):
                     return
             raise ApiError('Bearer token required', 'unauthorized', 401)
 
@@ -263,7 +274,7 @@ class Handler(BaseHTTPRequestHandler):
         if origin in self.app.config.origins:
             self.send_header('Access-Control-Allow-Origin', origin)
 
-    def respond(self, status, data):
+    def respond(self, status, data, challenge='Bearer'):
         encoded = json.dumps(data, ensure_ascii=False, allow_nan=False).encode()
         self.send_response(status)
         self.common_headers()
@@ -271,7 +282,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Content-Type', 'application/json; charset=utf-8')
         self.send_header('Content-Length', str(len(encoded)))
         if status == 401:
-            self.send_header('WWW-Authenticate', 'Bearer')
+            self.send_header('WWW-Authenticate', challenge)
         self.end_headers()
         if self.command != 'HEAD':
             self.wfile.write(encoded)
@@ -286,12 +297,16 @@ class Handler(BaseHTTPRequestHandler):
         path = (root / (slug or 'index.html')).resolve()
         if not path.is_relative_to(root) or not path.is_file():
             return False
+        if self.app.config.private_web and not self.web_authorized():
+            self.respond(401, {'error': {'code': 'unauthorized', 'message': 'Web sign-in required'}},
+                         challenge='Basic realm="Albion Market Assistant"')
+            return True
         with path.open('rb') as source:
             self.send_response(200)
             self.common_headers()
             self.send_header('Content-Type', mimetypes.guess_type(path)[0] or 'application/octet-stream')
             self.send_header('Content-Length', str(os.fstat(source.fileno()).st_size))
-            self.send_header('Cache-Control', 'no-cache')
+            self.send_header('Cache-Control', 'private, no-cache' if self.app.config.private_web else 'no-cache')
             self.end_headers()
             if method == 'GET':
                 shutil.copyfileobj(source, self.wfile)
@@ -322,6 +337,8 @@ def main():
     parser.add_argument('--cert', type=Path)
     parser.add_argument('--key', type=Path)
     parser.add_argument('--trusted-proxy', action='store_true', help='loopback HTTP backend for an HTTPS reverse proxy')
+    parser.add_argument('--allow-remote-http', action='store_true', help='explicitly allow direct, unencrypted remote HTTP')
+    parser.add_argument('--private-web', action='store_true', help='require web sign-in with user albion and the owner token')
     args = parser.parse_args()
     try:
         address = ipaddress.IPv4Address(args.host)
@@ -339,8 +356,10 @@ def main():
     tls = args.cert is not None and args.key is not None
     if bool(args.cert) != bool(args.key):
         parser.error('--cert and --key must be supplied together')
-    if not address.is_loopback and (not tls or not token or not args.allowed_host):
-        parser.error('LAN binding requires TLS, ALBION_API_TOKEN and an explicit --allowed-host')
+    if not address.is_loopback and (not (tls or args.allow_remote_http) or not token or not args.allowed_host):
+        parser.error('Nonloopback binding requires TLS or --allow-remote-http, ALBION_API_TOKEN and --allowed-host')
+    if args.private_web and (not args.web_root or not token):
+        parser.error('--private-web requires --web-root and ALBION_API_TOKEN')
     if args.trusted_proxy and (not address.is_loopback or not token or not args.allowed_host or tls):
         parser.error('trusted proxy requires loopback HTTP, ALBION_API_TOKEN and --allowed-host')
     if args.web_root and not (args.web_root / 'index.html').is_file():
@@ -355,7 +374,7 @@ def main():
         hosts.update(('localhost', '127.0.0.1', str(address)))
     hosts.update(host.lower() for host in args.allowed_host)
     config = Config(args.runtime, frozenset(hosts), frozenset(args.allowed_origin), scheme, token,
-                    args.web_root.resolve() if args.web_root else None, delivery_token)
+                    args.web_root.resolve() if args.web_root else None, delivery_token, args.private_web)
     logging.basicConfig(level=logging.INFO, format='%(asctime)s %(message)s')
     context = None
     if tls:
