@@ -116,7 +116,7 @@ class _MarketShellState extends State<MarketShell> {
   Future<void> settings() async {
     final current = api;
     if (current == null) return;
-    final values = await showMarketDialog<(Uri, String)>(
+    final values = await showDialog<(Uri, String)>(
       context: context,
       builder: (_) =>
           ServerSettings(endpoint: current.endpoint, token: current.token),
@@ -204,7 +204,6 @@ class _MarketShellState extends State<MarketShell> {
             );
             return Scaffold(
               appBar: AppBar(
-                backgroundColor: panel,
                 titleSpacing: 16,
                 title: const Row(
                   children: [
@@ -227,52 +226,61 @@ class _MarketShellState extends State<MarketShell> {
                   const SizedBox(width: 8),
                 ],
               ),
-              body: SafeArea(
-                top: false,
-                child: wide
-                    ? Row(
-                        children: [
-                          NavigationRail(
-                            backgroundColor: const Color(0xff132126),
-                            selectedIndex: destination,
-                            extended: constraints.maxWidth >= 1170,
-                            labelType: constraints.maxWidth >= 1170
-                                ? NavigationRailLabelType.none
-                                : NavigationRailLabelType.all,
-                            minExtendedWidth: 175,
-                            onDestinationSelected: navigate,
-                            destinations: [
-                              for (final entry in navigation)
-                                NavigationRailDestination(
-                                  icon: Icon(entry.$1),
-                                  selectedIcon: Icon(entry.$2),
-                                  label: Text(entry.$3),
-                                ),
-                            ],
-                          ),
-                          const VerticalDivider(width: 1),
-                          Expanded(child: contentStack),
-                        ],
-                      )
-                    : contentStack,
+              body: DecoratedBox(
+                decoration: parchment,
+                child: SafeArea(
+                  top: false,
+                  child: wide
+                      ? Row(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            NavigationRail(
+                              selectedIndex: destination,
+                              extended: constraints.maxWidth >= 1170,
+                              labelType: constraints.maxWidth >= 1170
+                                  ? NavigationRailLabelType.none
+                                  : NavigationRailLabelType.all,
+                              minExtendedWidth: 175,
+                              onDestinationSelected: navigate,
+                              destinations: [
+                                for (final entry in navigation)
+                                  NavigationRailDestination(
+                                    icon: Icon(entry.$1),
+                                    selectedIcon: Icon(entry.$2),
+                                    label: Text(entry.$3),
+                                  ),
+                              ],
+                            ),
+                            const VerticalDivider(width: 1, color: warmBorder),
+                            Expanded(child: contentStack),
+                          ],
+                        )
+                      : contentStack,
+                ),
               ),
               bottomNavigationBar: wide
                   ? null
-                  : NavigationBar(
-                      backgroundColor: panel,
-                      selectedIndex: destination,
-                      onDestinationSelected: navigate,
-                      labelBehavior: constraints.maxWidth < 360
-                          ? NavigationDestinationLabelBehavior.onlyShowSelected
-                          : NavigationDestinationLabelBehavior.alwaysShow,
-                      destinations: [
-                        for (final entry in navigation)
-                          NavigationDestination(
-                            icon: Icon(entry.$1),
-                            selectedIcon: Icon(entry.$2),
-                            label: entry.$3,
-                          ),
-                      ],
+                  : DecoratedBox(
+                      position: DecorationPosition.foreground,
+                      decoration: const BoxDecoration(
+                        border: Border(top: BorderSide(color: warmBorder)),
+                      ),
+                      child: NavigationBar(
+                        selectedIndex: destination,
+                        onDestinationSelected: navigate,
+                        labelBehavior: constraints.maxWidth < 360
+                            ? NavigationDestinationLabelBehavior
+                                .onlyShowSelected
+                            : NavigationDestinationLabelBehavior.alwaysShow,
+                        destinations: [
+                          for (final entry in navigation)
+                            NavigationDestination(
+                              icon: Icon(entry.$1),
+                              selectedIcon: Icon(entry.$2),
+                              label: entry.$3,
+                            ),
+                        ],
+                      ),
                     ),
             );
           },
@@ -290,11 +298,15 @@ class _Mark extends StatelessWidget {
         width: 34,
         height: 34,
         decoration: BoxDecoration(
-          color: const Color(0xff372d22),
-          border: Border.all(color: gold),
-          borderRadius: BorderRadius.circular(9),
+          gradient: const LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [accentInk, leather],
+          ),
+          border: Border.all(color: brass),
+          borderRadius: BorderRadius.circular(7),
         ),
-        child: const Icon(Icons.assessment_outlined, color: gold, size: 20),
+        child: const Icon(Icons.assessment_outlined, color: brass, size: 20),
       );
 }
 
@@ -399,7 +411,7 @@ class _ServerSettingsState extends State<ServerSettings> {
                     message!,
                     style: TextStyle(
                       color: successful
-                          ? const Color(0xff32510e)
+                          ? positiveInk
                           : Theme.of(context).colorScheme.error,
                     ),
                   ),

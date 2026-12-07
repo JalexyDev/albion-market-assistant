@@ -212,7 +212,7 @@ class _RankingsScreenState extends State<RankingsScreen> {
                   if (routeQuantity == null)
                     const Text(
                       'Введите целое количество от 1 до 1 000 000.',
-                      style: TextStyle(color: coral),
+                      style: TextStyle(color: negativeInk),
                     ),
                 ],
                 if (movementRanking) ...[
@@ -309,7 +309,8 @@ class _RankingsScreenState extends State<RankingsScreen> {
                   }
                   return Column(
                     children: [
-                      for (final entry in items)
+                      for (final (index, entry) in items.indexed) ...[
+                        if (index > 0) const Divider(height: 1),
                         _RankingRow(
                           entry,
                           opportunities: opportunities,
@@ -317,6 +318,7 @@ class _RankingsScreenState extends State<RankingsScreen> {
                               ? () => openOpportunity(entry)
                               : () => openItem(entry),
                         ),
+                      ],
                     ],
                   );
                 },

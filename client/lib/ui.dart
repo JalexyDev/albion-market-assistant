@@ -7,103 +7,9 @@ import 'package:intl/intl.dart';
 
 import 'api.dart';
 
-const background = Color(0xff10191e);
-const panel = Color(0xff19282d);
-const line = Color(0xff30454b);
-const gold = Color(0xffefc586);
-const mint = Color(0xff8ed9b8);
-const coral = Color(0xffffa29a);
-const muted = Color(0xffacbfc2);
+import 'market_theme.dart';
 
-ThemeData marketTheme() => ThemeData(
-      useMaterial3: true,
-      scaffoldBackgroundColor: background,
-      colorScheme: const ColorScheme.dark(
-        primary: gold,
-        onPrimary: Color(0xff35220c),
-        secondary: mint,
-        surface: panel,
-        onSurface: Color(0xffe6efed),
-        outline: line,
-        error: coral,
-      ),
-      dividerColor: line,
-      inputDecorationTheme: InputDecorationTheme(
-        filled: true,
-        fillColor: const Color(0xff121e23),
-        border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(10),
-          borderSide: const BorderSide(color: line),
-        ),
-        enabledBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(10),
-          borderSide: const BorderSide(color: line),
-        ),
-        contentPadding:
-            const EdgeInsets.symmetric(horizontal: 13, vertical: 14),
-      ),
-    );
-
-Widget marketDialogTheme(BuildContext context, Widget? child) {
-  const scheme = ColorScheme.light(
-    surface: Color(0xffdfbd99),
-    onSurface: Color(0xff302017),
-    onSurfaceVariant: Color(0xff553a2c),
-    primary: Color(0xff792e31),
-    onPrimary: Color(0xffffe8c9),
-    primaryContainer: Color(0xfff4d8b6),
-    onPrimaryContainer: Color(0xff42251d),
-    outline: Color(0xff785640),
-    outlineVariant: Color(0xffac8565),
-    error: Color(0xff8c242e),
-  );
-  const fieldBorder = OutlineInputBorder(
-    borderRadius: BorderRadius.all(Radius.circular(6)),
-    borderSide: BorderSide(color: Color(0xff956e52)),
-  );
-  return Theme(
-    data: ThemeData.from(colorScheme: scheme, useMaterial3: true).copyWith(
-      platform: Theme.of(context).platform,
-      scaffoldBackgroundColor: scheme.surface,
-      dialogTheme: const DialogThemeData(
-        backgroundColor: Color(0xffdfbd99),
-        surfaceTintColor: Colors.transparent,
-        insetPadding: EdgeInsets.symmetric(horizontal: 16, vertical: 18),
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.all(Radius.circular(12)),
-          side: BorderSide(color: Color(0xff997054), width: 2),
-        ),
-      ),
-      inputDecorationTheme: const InputDecorationTheme(
-        fillColor: Color(0xfff2d7b7),
-        filled: true,
-        border: fieldBorder,
-        enabledBorder: fieldBorder,
-        contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 13),
-      ),
-      datePickerTheme: const DatePickerThemeData(
-        backgroundColor: Color(0xffdfbd99),
-        rangePickerBackgroundColor: Color(0xffdfbd99),
-        rangePickerHeaderBackgroundColor: Color(0xff553a2c),
-        rangePickerHeaderForegroundColor: Color(0xffffe8c9),
-        rangeSelectionBackgroundColor: Color(0xfff4d8b6),
-      ),
-    ),
-    child: child!,
-  );
-}
-
-Future<T?> showMarketDialog<T>({
-  required BuildContext context,
-  required WidgetBuilder builder,
-  bool barrierDismissible = true,
-}) =>
-    showDialog<T>(
-      context: context,
-      barrierDismissible: barrierDismissible,
-      builder: (dialogContext) =>
-          marketDialogTheme(dialogContext, Builder(builder: builder)),
-    );
+export 'market_theme.dart';
 
 class MarketSwitch extends StatelessWidget {
   const MarketSwitch({
@@ -200,27 +106,27 @@ class PageBody extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                LayoutBuilder(
-                  builder: (context, constraints) {
-                    final heading = Text(
+                Wrap(
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 12,
+                  runSpacing: 12,
+                  children: [
+                    Text(
                       title,
                       style:
                           Theme.of(context).textTheme.headlineMedium?.copyWith(
-                                fontWeight: FontWeight.w600,
-                                color: gold,
+                                fontWeight: FontWeight.w800,
+                                color: ink,
                                 letterSpacing: -.35,
                               ),
-                    );
-                    return Wrap(
-                      alignment: WrapAlignment.spaceBetween,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      spacing: 12,
-                      runSpacing: 12,
-                      children: [heading, if (action != null) action!],
-                    );
-                  },
+                    ),
+                    if (action != null) action!,
+                  ],
                 ),
-                const SizedBox(height: 21),
+                const SizedBox(height: 11),
+                const Divider(height: 1, color: warmBorder),
+                const SizedBox(height: 14),
                 for (final child in children)
                   Padding(
                       padding: const EdgeInsets.only(bottom: 16), child: child),
@@ -245,12 +151,16 @@ class Surface extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Material(
         color: panel,
+        elevation: 1,
+        shadowColor: warmBorder,
+        surfaceTintColor: Colors.transparent,
         clipBehavior: Clip.antiAlias,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(14),
-          side: const BorderSide(color: line),
-        ),
-        child: Padding(
+        shape: panelShape,
+        child: Ink(
+          decoration: const ShapeDecoration(
+            shape: panelShape,
+            gradient: panelGradient,
+          ),
           padding: EdgeInsets.all(padding),
           child: title == null
               ? child
@@ -259,12 +169,12 @@ class Surface extends StatelessWidget {
                   children: [
                     Text(
                       title!,
-                      style: Theme.of(context)
-                          .textTheme
-                          .titleMedium
-                          ?.copyWith(color: gold),
+                      style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                          color: accentInk, fontWeight: FontWeight.w700),
                     ),
-                    const SizedBox(height: 14),
+                    const SizedBox(height: 6),
+                    const Divider(height: 1),
+                    const SizedBox(height: 10),
                     child,
                   ],
                 ),
@@ -434,7 +344,7 @@ class Load<T> extends StatelessWidget {
 }
 
 class Metric extends StatelessWidget {
-  const Metric(this.label, this.value, {super.key, this.tone = gold});
+  const Metric(this.label, this.value, {super.key, this.tone = accentInk});
   final String label;
   final String value;
   final Color tone;
@@ -505,8 +415,8 @@ class MovementValue extends StatelessWidget {
 
 Color movementColor(num? value) => switch (value) {
       null => muted,
-      > 0 => mint,
-      < 0 => coral,
+      > 0 => positiveInk,
+      < 0 => negativeInk,
       _ => muted,
     };
 
@@ -529,7 +439,7 @@ class ItemIcon extends StatelessWidget {
         Icons.layers_outlined,
       _ => Icons.diamond_outlined,
     };
-    return Icon(icon, color: gold, size: size * .48);
+    return Icon(icon, color: accentInk, size: size * .48);
   }
 
   @override
@@ -538,9 +448,9 @@ class ItemIcon extends StatelessWidget {
         height: size,
         clipBehavior: Clip.antiAlias,
         decoration: BoxDecoration(
-          color: const Color(0xff122126),
-          borderRadius: BorderRadius.circular(9),
-          border: Border.all(color: line),
+          gradient: panelGradient,
+          borderRadius: BorderRadius.circular(6),
+          border: Border.all(color: warmBorder),
         ),
         child: FutureBuilder<Set<String>>(
           future: bundledIcons,
@@ -611,7 +521,6 @@ class PeriodControl extends StatelessWidget {
                 firstDate: now.subtract(const Duration(days: 90)),
                 lastDate: now,
                 initialDateRange: custom,
-                builder: marketDialogTheme,
               );
               if (range != null) onChanged(-1, range);
             },
@@ -640,9 +549,10 @@ Future<MarketItem?> pickItem(
   MarketApi api, {
   bool craftableOnly = false,
 }) =>
-    showMarketDialog<MarketItem>(
+    showDialog<MarketItem>(
       context: context,
       builder: (_) => Dialog(
+        clipBehavior: Clip.antiAlias,
         child: SizedBox(
           width: 520,
           height: 570,

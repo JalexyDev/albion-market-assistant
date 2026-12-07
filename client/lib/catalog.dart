@@ -269,7 +269,6 @@ class CatalogScreenState extends State<CatalogScreen> {
                           ].join(' · '),
                         ),
                         selected: selection?.id == item.id,
-                        selectedTileColor: const Color(0xff26393c),
                         shape: RoundedRectangleBorder(
                           borderRadius: BorderRadius.circular(9),
                         ),
@@ -593,11 +592,11 @@ class _QualityHistory {
 }
 
 const _qualityColors = {
-  1: Color(0xff8ed9b8),
-  2: Color(0xff7cc9ff),
-  3: Color(0xffefc586),
-  4: Color(0xffd1a8ff),
-  5: Color(0xffffa29a),
+  1: Color(0xff285854),
+  2: Color(0xff245285),
+  3: Color(0xff805107),
+  4: Color(0xff694476),
+  5: Color(0xff932d35),
 };
 
 class _QualityLabel extends StatelessWidget {
@@ -620,7 +619,7 @@ class _QualityLabel extends StatelessWidget {
                   ? qualityName(quality)
                   : '${qualityName(quality)} · $value',
               style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                    color: active ? gold : null,
+                    color: active ? accentInk : null,
                     fontWeight: active ? FontWeight.w700 : null,
                   ),
             ),
@@ -663,7 +662,7 @@ class _CityMarket extends StatelessWidget {
         onExpansionChanged: onExpansionChanged,
         title: Text(
           cityName(city.city),
-          style: active ? const TextStyle(color: gold) : null,
+          style: active ? const TextStyle(color: accentInk) : null,
         ),
         subtitle: Text(
           switch (intervals.length) {
@@ -850,7 +849,7 @@ class _Quotes extends StatelessWidget {
             contentPadding: EdgeInsets.zero,
             leading: Icon(
               quote.stale ? Icons.history : Icons.schedule,
-              color: quote.stale ? coral : muted,
+              color: quote.stale ? negativeInk : muted,
             ),
             title: Text(switch (quote.side) {
               'sell' || 'sell_price_min' || 'ask' => 'Предложение продажи',
@@ -864,13 +863,13 @@ class _Quotes extends StatelessWidget {
             ),
             trailing: Text(
               amount(quote.price),
-              style: const TextStyle(color: gold, fontSize: 16),
+              style: const TextStyle(color: accentInk, fontSize: 16),
             ),
           ),
         for (final anchor in anchors.where((value) => value.isNotEmpty))
           ListTile(
             contentPadding: EdgeInsets.zero,
-            leading: const Icon(Icons.history, color: coral),
+            leading: const Icon(Icons.history, color: negativeInk),
             title: const Text('Исторический снимок'),
             subtitle: Text(dateValue(anchor['observed_at'], time: true)),
             trailing: Text(amount(anchor['price'])),
@@ -1051,7 +1050,12 @@ class _Plot extends CustomPainter {
     final span = math.max(maximum - minimum, 1.0);
     final width = right - left;
     final duration = math.max(1, range.duration.inMilliseconds);
-    final grid = Paint()..color = line;
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+          Rect.fromLTRB(left, top, right, floor), const Radius.circular(4)),
+      Paint()..color = paperInset,
+    );
+    final grid = Paint()..color = warmBorder.withValues(alpha: .46);
 
     double xAt(DateTime time) {
       final ratio =

@@ -331,7 +331,8 @@ class _CraftScreenState extends State<CraftScreen> {
                 if (error != null)
                   Padding(
                     padding: const EdgeInsets.symmetric(vertical: 8),
-                    child: Text(error!, style: const TextStyle(color: coral)),
+                    child: Text(error!,
+                        style: const TextStyle(color: negativeInk)),
                   ),
                 Align(
                   alignment: Alignment.centerLeft,
@@ -385,7 +386,7 @@ class _CraftScreenState extends State<CraftScreen> {
                         ),
                         trailing: Text(
                           percent(row['bonus_pct']),
-                          style: const TextStyle(color: mint),
+                          style: const TextStyle(color: positiveInk),
                         ),
                       ),
                   ],
@@ -431,8 +432,8 @@ class _CraftScreenState extends State<CraftScreen> {
         if (selectedRecipe != null) _recipeMaterials(selectedRecipe),
         'Цена ${amount(entry['sell_unit'])} · себестоимость ${amount(entry['unit_cost'])} · в день ${amount(entry['daily_volume'])}',
       ].join('\n')),
-      trailing:
-          Text(percent(entry['roi_pct']), style: const TextStyle(color: mint)),
+      trailing: Text(percent(entry['roi_pct']),
+          style: const TextStyle(color: positiveInk)),
       onTap: () => edit(() => selectItem(item, recommendation: entry)),
     );
   }
@@ -514,7 +515,7 @@ class _CraftResult extends StatelessWidget {
             padding: const EdgeInsets.symmetric(vertical: 8),
             child: Text(
               'Нет цены для ${missing.join(', ')}',
-              style: const TextStyle(color: coral),
+              style: const TextStyle(color: negativeInk),
             ),
           ),
         for (final ingredient in objects(data['ingredients']))

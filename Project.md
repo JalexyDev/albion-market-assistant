@@ -11,6 +11,7 @@ The application supports a single owner trading and crafting on Albion Asia. A P
 | `server/api.py`, `server/portfolio.py` | Serve `/v1` and the optional Web build. Read market SQLite and own idempotent writes to the portfolio database. |
 | `server/market.py`, `server/crafting.py`, `server/forecast.py` | Own market queries, depth and fee calculations, crafting estimates, and forecasting. |
 | `client/lib/` | Configure the API address, render user-facing views and send the same request shapes on each Flutter target. Private settings live on the device. |
+| `client/lib/market_theme.dart` | Define the shared app palette and component themes for page surfaces, navigation, controls, dates and dialogs. |
 | `scripts/` | Prepare local icon assets and create or restore verified snapshots independent of the server process. |
 
 ## Runtime contracts

@@ -307,8 +307,8 @@ class _TradesScreenState extends State<TradesScreen> {
                 if (formError != null)
                   Padding(
                     padding: const EdgeInsets.only(bottom: 8),
-                    child:
-                        Text(formError!, style: const TextStyle(color: coral)),
+                    child: Text(formError!,
+                        style: const TextStyle(color: negativeInk)),
                   ),
                 Wrap(
                   spacing: 10,
@@ -400,7 +400,9 @@ class _TradesScreenState extends State<TradesScreen> {
                           Metric(
                             'ROI',
                             percent(data['roi_pct']),
-                            tone: data['meets_target'] == true ? mint : gold,
+                            tone: data['meets_target'] == true
+                                ? positiveInk
+                                : accentInk,
                           ),
                         ],
                       ),
@@ -411,7 +413,7 @@ class _TradesScreenState extends State<TradesScreen> {
                             padding: const EdgeInsets.only(bottom: 6),
                             child: Text(
                               'Партия ${amount(requested)} шт. превышает суточный ориентир ${amount(listing)} шт.',
-                              style: const TextStyle(color: gold),
+                              style: const TextStyle(color: accentInk),
                             ),
                           ),
                         Text(

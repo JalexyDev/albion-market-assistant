@@ -14,6 +14,43 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 
 void main() {
+  test('market palette shares readable colors across pages and overlays', () {
+    final theme = marketTheme();
+    expect(theme.scaffoldBackgroundColor, background);
+    expect(theme.dialogTheme.backgroundColor, panel);
+    expect(theme.datePickerTheme.rangePickerBackgroundColor, paperLight);
+    expect(theme.appBarTheme.backgroundColor, leather);
+    expect(theme.navigationBarTheme.indicatorColor, burgundy);
+    expect(theme.navigationRailTheme.indicatorColor, burgundy);
+
+    void checkContrast(Color lighter, Color darker) {
+      expect(
+        (lighter.computeLuminance() + .05) / (darker.computeLuminance() + .05),
+        greaterThanOrEqualTo(4.5),
+      );
+    }
+
+    for (final surface in [
+      background,
+      panel,
+      paperLight,
+      paperInset,
+      paperEdge
+    ]) {
+      for (final foreground in [
+        ink,
+        muted,
+        accentInk,
+        positiveInk,
+        negativeInk
+      ]) {
+        checkContrast(surface, foreground);
+      }
+    }
+    checkContrast(cream, leather);
+    checkContrast(cream, burgundy);
+  });
+
   testWidgets(
       'forecast presents validation per horizon and labels the heuristic schedule',
       (tester) async {
@@ -831,6 +868,8 @@ void main() {
       ));
       await tester.pumpAndSettle();
 
+      final title = tester.getTopLeft(find.text('Рынок Albion Asia'));
+      expect(title.dy, lessThan(110));
       final controls = [
         find.byTooltip('Настройки сервера'),
         find.text('Обновить'),

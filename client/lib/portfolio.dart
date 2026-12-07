@@ -38,7 +38,7 @@ class _PortfolioScreenState extends State<PortfolioScreen> {
       });
 
   Future<void> edit([Json? row]) async {
-    final changed = await showMarketDialog<bool>(
+    final changed = await showDialog<bool>(
       context: context,
       barrierDismissible: false,
       builder: (_) => _PositionDialog(api: widget.api, row: row),
@@ -282,8 +282,10 @@ class _PositionCard extends StatelessWidget {
               sellCity == null
                   ? 'Данных для рекомендации по продаже пока нет.'
                   : 'Продажа · ${cityName(sellCity)}',
-              style:
-                  Theme.of(context).textTheme.titleSmall?.copyWith(color: gold),
+              style: Theme.of(context)
+                  .textTheme
+                  .titleSmall
+                  ?.copyWith(color: accentInk),
             ),
             if (sellCity != null) ...[
               const SizedBox(height: 7),
@@ -293,8 +295,8 @@ class _PositionCard extends StatelessWidget {
                 Text(decision,
                     style: TextStyle(
                       color: recommendation['decision'] == 'target_met'
-                          ? mint
-                          : gold,
+                          ? positiveInk
+                          : accentInk,
                     )),
               if (recommendation['status'] == 'indicative')
                 Text(
