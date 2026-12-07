@@ -33,20 +33,26 @@ class WatchPriceButton extends StatelessWidget {
           if (saved == true && context.mounted) {
             ScaffoldMessenger.of(context).showSnackBar(
               const SnackBar(
-                  content: Text(
-                      'Отслеживание сохранено. Управление — в меню с колокольчиком.')),
+                  content: Text('Товар добавлен в раздел «Мои товары».')),
             );
           }
         },
-        icon: const Icon(Icons.notifications_outlined),
+        icon: const Icon(Icons.bookmark_add_outlined),
         label: const Text('Следить за ценой'),
       );
 }
 
 class PriceWatchesScreen extends StatefulWidget {
-  const PriceWatchesScreen({super.key, required this.api});
+  const PriceWatchesScreen({
+    super.key,
+    required this.api,
+    required this.active,
+    required this.onChart,
+  });
 
   final MarketApi api;
+  final bool active;
+  final ValueChanged<Json> onChart;
 
   @override
   State<PriceWatchesScreen> createState() => _PriceWatchesScreenState();
@@ -57,6 +63,27 @@ class _PriceWatchesScreenState extends State<PriceWatchesScreen> {
   final deleting = <Object?>{};
 
   void refresh() => setState(() => data = widget.api.get('price-watches'));
+
+  @override
+  void didUpdateWidget(PriceWatchesScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.active && !oldWidget.active)
+      data = widget.api.get('price-watches');
+  }
+
+  Future<void> open(Json watch) async {
+    await Navigator.push<void>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => _WatchDetails(
+          api: widget.api,
+          watch: watch,
+          onChart: widget.onChart,
+        ),
+      ),
+    );
+    if (mounted) refresh();
+  }
 
   Future<void> edit([Json? watch]) async {
     final saved =
@@ -81,72 +108,109 @@ class _PriceWatchesScreenState extends State<PriceWatchesScreen> {
   }
 
   @override
+  Widget build(BuildContext context) => PageBody(
+        title: 'Мои товары',
+        action: Wrap(
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: 8,
+          children: [
+            IconButton(
+                tooltip: 'Обновить товары',
+                onPressed: refresh,
+                icon: const Icon(Icons.refresh)),
+            FilledButton.icon(
+              onPressed: edit,
+              icon: const Icon(Icons.add),
+              label: const Text('Добавить товар'),
+            ),
+          ],
+        ),
+        children: [
+          Load<Json>(
+            future: data,
+            retry: refresh,
+            builder: (result) {
+              final watches = objects(result['watches']);
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (watches.isEmpty)
+                    const Empty(
+                        'Добавьте предмет и укажите, сколько хотите продать.'),
+                  for (final watch in watches)
+                    _WatchCard(
+                      row: watch,
+                      subtitle: _watchStatus(watch),
+                      actions: [
+                        TextButton.icon(
+                          onPressed: () => open(watch),
+                          icon: const Icon(Icons.chevron_right),
+                          label: const Text('Открыть товар'),
+                        ),
+                        IconButton(
+                          tooltip: 'Изменить отслеживание',
+                          onPressed: deleting.contains(watch['id'])
+                              ? null
+                              : () => edit(watch),
+                          icon: const Icon(Icons.edit_outlined),
+                        ),
+                        IconButton(
+                          tooltip: 'Прекратить отслеживание',
+                          onPressed: deleting.contains(watch['id'])
+                              ? null
+                              : () => remove(watch),
+                          icon: const Icon(Icons.notifications_off_outlined),
+                        ),
+                      ],
+                    ),
+                ],
+              );
+            },
+          ),
+        ],
+      );
+}
+
+class PriceNotificationsScreen extends StatefulWidget {
+  const PriceNotificationsScreen({super.key, required this.api});
+
+  final MarketApi api;
+
+  @override
+  State<PriceNotificationsScreen> createState() =>
+      _PriceNotificationsScreenState();
+}
+
+class _PriceNotificationsScreenState extends State<PriceNotificationsScreen> {
+  late Future<Json> data = widget.api.get('price-alerts');
+
+  void refresh() => setState(() => data = widget.api.get('price-alerts'));
+
+  @override
   Widget build(BuildContext context) => Scaffold(
         appBar: AppBar(
-          title: const Text('Отслеживание цен'),
+          title: const Text('Уведомления'),
           actions: [
             IconButton(
-              tooltip: 'Обновить',
-              onPressed: refresh,
-              icon: const Icon(Icons.refresh),
-            ),
+                tooltip: 'Обновить уведомления',
+                onPressed: refresh,
+                icon: const Icon(Icons.refresh)),
           ],
         ),
         body: SafeArea(
           top: false,
           child: PageBody(
-            title: 'Отслеживаемые товары',
-            action: FilledButton.icon(
-              onPressed: edit,
-              icon: const Icon(Icons.add),
-              label: const Text('Добавить товар'),
-            ),
+            title: 'Сигналы по ценам',
             children: [
-              const Text(
-                'Сигнал появляется, когда по заявкам рынка можно продать всю '
-                'партию дороже обычного. База сравнения — медианная цена '
-                'фактических продаж за предыдущие 7 дней с учётом объёма.',
-              ),
-              const SizedBox(height: 16),
               Load<Json>(
                 future: data,
                 retry: refresh,
                 builder: (result) {
-                  final watches = objects(result['watches']);
                   final alerts = objects(result['alerts']);
+                  if (alerts.isEmpty) return const Empty('Сигналов пока нет.');
                   return Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      if (watches.isEmpty)
-                        const Empty(
-                            'Добавьте предмет и укажите, сколько хотите продать.'),
-                      for (final watch in watches)
-                        _WatchCard(
-                          row: watch,
-                          subtitle: _watchStatus(watch),
-                          actions: [
-                            IconButton(
-                              tooltip: 'Изменить отслеживание',
-                              onPressed: deleting.contains(watch['id'])
-                                  ? null
-                                  : () => edit(watch),
-                              icon: const Icon(Icons.edit_outlined),
-                            ),
-                            IconButton(
-                              tooltip: 'Прекратить отслеживание',
-                              onPressed: deleting.contains(watch['id'])
-                                  ? null
-                                  : () => remove(watch),
-                              icon:
-                                  const Icon(Icons.notifications_off_outlined),
-                            ),
-                          ],
-                        ),
-                      const SizedBox(height: 20),
-                      Text('История сигналов',
-                          style: Theme.of(context).textTheme.titleLarge),
-                      const SizedBox(height: 9),
-                      if (alerts.isEmpty) const Text('Сигналов пока нет.'),
                       for (final alert in alerts)
                         _WatchCard(
                           row: alert,
@@ -213,6 +277,330 @@ class _WatchCard extends StatelessWidget {
               Wrap(alignment: WrapAlignment.end, children: actions),
           ],
         ),
+      ),
+    );
+  }
+}
+
+class _WatchDetails extends StatefulWidget {
+  const _WatchDetails(
+      {required this.api, required this.watch, required this.onChart});
+
+  final MarketApi api;
+  final Json watch;
+  final ValueChanged<Json> onChart;
+
+  @override
+  State<_WatchDetails> createState() => _WatchDetailsState();
+}
+
+class _WatchDetailsState extends State<_WatchDetails> {
+  late Future<Json> detail = load();
+  String? craftCity;
+  String? buyCity;
+  int recipe = 0;
+  bool focus = false;
+  num? stationFee;
+  final station = TextEditingController();
+  String? error;
+
+  Future<Json> load() => widget.api.get('price-watches/detail', {
+        'id': widget.watch['id'],
+        'craft_city': craftCity,
+        'buy_city': buyCity,
+        'recipe_index': recipe,
+        'focus': focus,
+        'station_fee': stationFee,
+      });
+
+  void refresh() => setState(() => detail = load());
+
+  @override
+  void dispose() {
+    station.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+        appBar: AppBar(title: Text(MarketItem.fromJson(widget.watch).title)),
+        body: SafeArea(
+          top: false,
+          child: PageBody(
+            title: 'Цена и производство',
+            action: IconButton(
+                tooltip: 'Обновить товар',
+                onPressed: refresh,
+                icon: const Icon(Icons.refresh)),
+            children: [
+              Load<Json>(
+                future: detail,
+                retry: refresh,
+                builder: (result) {
+                  final watch = object(result['watch']);
+                  final market = object(result['market']);
+                  final production = object(result['production']);
+                  final change = number(market['avg_change_pct']);
+                  final days = number(market['history_days']) ?? 0;
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      _WatchCard(
+                        row: watch,
+                        subtitle:
+                            'Порог уведомления +${percent(watch['threshold_pct'])} к недельной медиане',
+                        actions: [
+                          TextButton.icon(
+                            onPressed: () async {
+                              final saved = await showPriceWatchEditor(
+                                  context, widget.api,
+                                  existing: watch);
+                              if (saved == true && mounted) refresh();
+                            },
+                            icon: const Icon(Icons.edit_outlined),
+                            label: const Text('Настройки подписки'),
+                          ),
+                        ],
+                      ),
+                      Surface(
+                        title: 'Рынок продажи',
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Fields(
+                              minimum: 140,
+                              children: [
+                                Metric('Цена продажи за шт.',
+                                    amount(market['unit_price'])),
+                                Metric('Средняя за 7 дней',
+                                    amount(market['avg_price'])),
+                                Metric(
+                                  'Отличие от средней',
+                                  change == null
+                                      ? '—'
+                                      : '${change > 0 ? '↑ +' : change < 0 ? '↓ ' : ''}${percent(change)}',
+                                  tone: change == null || change == 0
+                                      ? accentInk
+                                      : change > 0
+                                          ? positiveInk
+                                          : negativeInk,
+                                ),
+                                Metric('Выручка после налога',
+                                    amount(market['proceeds'])),
+                              ],
+                            ),
+                            const SizedBox(height: 10),
+                            if (market['unit_price'] == null)
+                              Text(
+                                  'Свежих заявок хватает на ${amount(market['available'])} шт. из ${amount(watch['quantity'])}.')
+                            else
+                              Text(
+                                  'Данные о заявках от ${dateValue(market['observed_at'], time: true)}.'),
+                            if (days > 0)
+                              Text(
+                                  'Продажи за ${amount(days)} из 7 дней · ${amount(market['volume'])} шт. · '
+                                  'мин.–макс. дневной цены ${amount(market['min_price'])}–${amount(market['max_price'])}.')
+                            else
+                              const Text('Нет наблюдений продаж за неделю.'),
+                            TextButton.icon(
+                              onPressed: () {
+                                Navigator.pop(context);
+                                widget.onChart(watch);
+                              },
+                              icon: const Icon(Icons.show_chart),
+                              label: const Text('Открыть графики'),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 16),
+                      if (production['status'] == 'ok')
+                        productionView(production)
+                      else if (production.isNotEmpty)
+                        Empty(production['status'] == 'quantity_limit'
+                            ? 'Для расчёта этой партии нужно больше 10 000 циклов крафта. Уменьшите размер партии.'
+                            : 'Этот рецепт нельзя рассчитать по рыночным данным.')
+                      else
+                        const Text('Для этого предмета нет рецепта крафта.'),
+                    ],
+                  );
+                },
+              ),
+            ],
+          ),
+        ),
+      );
+
+  Widget productionView(Json result) {
+    final options = objects(result['recipe_options']);
+    final availableCities = {...cities}..remove('Black Market');
+    final instant = object(result['instant']);
+    final order = object(result['order']);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Surface(
+          title: 'Производство',
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                  '${amount(result['batches'])} циклов крафта · выход ${amount(instant['output_quantity'])} шт. · '
+                  'возврат материалов ${percent((number(instant['applied_return_rate']) ?? 0) * 100)}'),
+              const SizedBox(height: 12),
+              Fields(
+                minimum: 180,
+                children: [
+                  Select<String>(
+                    label: 'Город крафта',
+                    value: craftCity ?? string(result['city']),
+                    options: availableCities,
+                    onChanged: (value) => setState(() {
+                      buyCity ??= string(result['buy_city']);
+                      craftCity = value;
+                    }),
+                  ),
+                  Select<String>(
+                    label: 'Рынок материалов',
+                    value: buyCity ?? string(result['buy_city']),
+                    options: {
+                      'best': 'Лучшие цены по городам',
+                      ...availableCities
+                    },
+                    onChanged: (value) => setState(() => buyCity = value),
+                  ),
+                  NumField(
+                      label: 'Станция за цикл, серебро',
+                      controller: station,
+                      decimal: true),
+                  if (options.length > 1)
+                    Select<int>(
+                      label: 'Рецепт',
+                      value: recipe,
+                      options: {
+                        for (final option in options)
+                          number(option['index'])?.toInt() ?? 0: objects(
+                                  option['materials'])
+                              .map((row) =>
+                                  '${amount(row['quantity'])} × ${MarketItem.fromJson(row).title}')
+                              .join(', '),
+                      },
+                      onChanged: (value) => setState(() => recipe = value),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 12,
+                runSpacing: 8,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  MarketSwitch(
+                      label: 'Фокус',
+                      value: focus,
+                      onChanged: (value) => setState(() => focus = value)),
+                  OutlinedButton(
+                    onPressed: () {
+                      final entered = station.text.trim();
+                      final value = parseAmount(entered);
+                      if (entered.isNotEmpty &&
+                          (value == null ||
+                              !value.isFinite ||
+                              value < 0 ||
+                              value > 1000000000)) {
+                        setState(() => error =
+                            'Введите плату за станцию от 0 до 1 000 000 000.');
+                        return;
+                      }
+                      setState(() {
+                        error = null;
+                        stationFee = value;
+                        detail = load();
+                      });
+                    },
+                    child: const Text('Пересчитать'),
+                  ),
+                ],
+              ),
+              if (error != null) Text(error!),
+              if (instant['station_fee_entered'] != true)
+                const Text('Плата за станцию пока не указана.'),
+              if (result['buy_city'] == 'best')
+                const Text(
+                    'Расчёт может закупать материалы в разных городах. Перевозка не включена.'),
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
+        Fields(
+          minimum: 340,
+          children: [
+            _ProductionEstimate(title: 'Купить материалы сразу', data: instant),
+            _ProductionEstimate(
+                title: 'Купить материалы по ордерам', data: order, order: true),
+          ],
+        ),
+      ],
+    );
+  }
+}
+
+class _ProductionEstimate extends StatelessWidget {
+  const _ProductionEstimate(
+      {required this.title, required this.data, this.order = false});
+
+  final String title;
+  final Json data;
+  final bool order;
+
+  @override
+  Widget build(BuildContext context) {
+    final ingredients = objects(data['ingredients']);
+    final profit = number(data['profit']);
+    final indicative = data['sale_source'] == 'indicative' ||
+        ingredients.any((item) => item['price_source'] == 'indicative');
+    return Surface(
+      title: title,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Metric('Серебро для закупки и крафта', amount(data['cash_required'])),
+          Metric('Себестоимость с возвратом', amount(data['total_cost'])),
+          if (order) Metric('Сбор за ордера', amount(data['buy_order_fee'])),
+          Metric('Выручка после налога', amount(data['net_sale'])),
+          Metric(
+            order || indicative ? 'Ожидаемая прибыль' : 'Прибыль',
+            amount(profit),
+            tone: profit == null || profit == 0
+                ? accentInk
+                : profit > 0
+                    ? positiveInk
+                    : negativeInk,
+          ),
+          const SizedBox(height: 8),
+          if (order)
+            const Text(
+                'Цена равна лучшей свежей заявке на покупку. Ордер может исполниться позже.'),
+          if (indicative)
+            const Text('Оценка по котировке без подтверждения объёма.'),
+          if (data['sale_unit_price'] == null)
+            const Text('Для объёма готовой продукции нет цены продажи.'),
+          if (ingredients.any((row) => row['unit_price'] == null))
+            const Text('По части материалов не хватает свежих цен или объёма.'),
+          if ((data['unsupported_requirements'] as List?)?.isNotEmpty ?? false)
+            const Text(
+                'В рецепте есть затраты, которых нет в рыночных данных.'),
+          for (final ingredient in ingredients)
+            ListTile(
+              dense: true,
+              contentPadding: EdgeInsets.zero,
+              leading: ItemIcon(MarketItem.fromJson(ingredient), size: 32),
+              title: Text(MarketItem.fromJson(ingredient).title),
+              subtitle: Text(
+                  '${amount(ingredient['quantity'])} шт. · ${amount(ingredient['unit_price'])} за шт.'
+                  '${ingredient['buy_city'] == null ? '' : ' · ${cityName(ingredient['buy_city'])}'}'),
+            ),
+        ],
       ),
     );
   }

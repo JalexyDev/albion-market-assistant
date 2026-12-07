@@ -886,7 +886,8 @@ void main() {
         find.text('3 месяца'),
         find.text('Даты'),
         find.text('512%'),
-        for (final entry in navigation) find.text(entry.$3).first,
+        for (final (index, entry) in navigation.indexed)
+          find.text(index == 5 && width < 840 ? 'Товары' : entry.$3).first,
       ];
       for (final control in controls) {
         final rect = tester.getRect(control);
@@ -905,6 +906,73 @@ void main() {
       expect(tester.takeException(), isNull);
     });
   }
+
+  testWidgets('watch management and notifications have separate entry points',
+      (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(390, 844);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    const watch = {
+      'id': 1,
+      'item': 'T4_BAG',
+      'name_ru': 'Сумка знатока',
+      'city': 'Caerleon',
+      'quality': 1,
+      'quantity': 50,
+      'threshold_pct': 30,
+      'status': 'below',
+    };
+    final api = MarketApi(
+      parseEndpoint('http://127.0.0.1:8766'),
+      client: MockClient((request) async => response(switch (request.url.path) {
+            '/v1/price-watches' => {
+                'watches': [watch]
+              },
+            '/v1/price-alerts' => {'alerts': []},
+            '/v1/price-watches/detail' => {
+                'watch': watch,
+                'market': {
+                  'unit_price': 550,
+                  'avg_price': 500,
+                  'avg_change_pct': 10
+                },
+                'production': {
+                  'status': 'ok',
+                  'city': 'Caerleon',
+                  'buy_city': 'best',
+                  'batches': 50,
+                  'instant': {'profit': 1000},
+                  'order': {'profit': 1800},
+                },
+              },
+            _ => {},
+          })),
+    );
+    await tester.pumpWidget(MaterialApp(
+      theme: marketTheme(),
+      home: MarketShell(initialApi: api),
+    ));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Уведомления'));
+    await tester.pumpAndSettle();
+    expect(find.text('Сигналов пока нет.'), findsOneWidget);
+    expect(find.text('Добавить товар'), findsNothing);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Товары'));
+    await tester.pumpAndSettle();
+    expect(find.text('Добавить товар'), findsOneWidget);
+    expect(find.text('Сумка знатока'), findsOneWidget);
+    await tester.tap(find.text('Открыть товар'));
+    await tester.pumpAndSettle();
+    expect(find.text('Отличие от средней'), findsOneWidget);
+    expect(find.text('↑ +10%'), findsOneWidget);
+    await tester.ensureVisible(find.text('Купить материалы по ордерам'));
+    expect(find.text('Купить материалы сразу'), findsOneWidget);
+    expect(find.text('Купить материалы по ордерам'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets('ranking opens the exact variant, dates and market in catalogue',
       (tester) async {

@@ -76,6 +76,8 @@ class Application:
             '/v1/craft-rankings': craft_rankings,
             '/v1/portfolio': self.portfolio.list,
             '/v1/price-watches': self.price_alerts.list,
+            '/v1/price-watches/detail': self.price_alerts.detail,
+            '/v1/price-alerts': self.price_alerts.notifications,
             '/v1/price-alerts/pending': self.price_alerts.pending,
         }
         self.post_routes = {

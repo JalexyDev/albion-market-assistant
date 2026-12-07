@@ -1,13 +1,17 @@
 """Personal price watches and a durable notification queue."""
 from contextlib import closing
 from datetime import timedelta
+import json
+from math import ceil
 
 if __package__:
-    from .market import (ApiError, CITIES, book_execution, boolean, charge, choice, fee_policy,
+    from .crafting import as_int, bonuses, craft
+    from .market import (ApiError, CITIES, ROUTE_CITIES, book_execution, boolean, charge, choice, fee_policy,
                          fill, integer, iso, number, pct, quality, sql_time, string, three_months_ago,
                          volume_weighted_median)
 else:
-    from market import (ApiError, CITIES, book_execution, boolean, charge, choice, fee_policy,
+    from crafting import as_int, bonuses, craft
+    from market import (ApiError, CITIES, ROUTE_CITIES, book_execution, boolean, charge, choice, fee_policy,
                         fill, integer, iso, number, pct, quality, sql_time, string, three_months_ago,
                         volume_weighted_median)
 
@@ -46,6 +50,67 @@ class PriceAlerts:
             item = market.lookup(watch['item'], required=False)
             watch.update(name_ru=item['name_ru'] if item else watch['item'], premium=bool(watch['premium']))
         return dict(watches=watches, alerts=alerts)
+
+    def notifications(self, market, _):
+        with closing(self.connect()) as db:
+            return dict(alerts=[dict(row) for row in db.execute('SELECT * FROM price_alerts ORDER BY id DESC LIMIT 30')])
+
+    def detail(self, market, data):
+        watch_id = integer(data, 'id', high=2**53 - 1)
+        with closing(self.connect()) as db:
+            row = db.execute('SELECT * FROM price_watches WHERE id=?', (watch_id,)).fetchone()
+        if row is None:
+            raise ApiError('Watch not found', 'watch_not_found', 404)
+        item = market.lookup(row['item'], required=False)
+        craftable = bool(item and item['recipe'])
+        watch = dict(row, name_ru=(item['name_ru'] or row['item']) if item else row['item'],
+                     craftable=craftable, premium=bool(row['premium']))
+        key = (row['item'], row['city'], row['quality'])
+        execution = book_execution(market.depth(*key, 'buy') or [])
+        quantity = row['quantity']
+        current = observed_at = proceeds = None
+        if execution.available >= quantity:
+            gross = fill(execution.levels, quantity)
+            current = gross / quantity
+            observed_at = iso(sql_time(execution.oldest_fill(quantity)))
+            proceeds = gross - charge(gross, fee_policy({'premium': watch['premium']})['tax'])
+        end = market.now.replace(hour=0, minute=0, second=0, microsecond=0)
+        history = market.series(*key, sql_time(end - timedelta(days=7)), sql_time(end))
+        volume = sum(point['volume'] for point in history)
+        prices = [point['price'] for point in history]
+        average = sum(point['price'] * point['volume'] for point in history) / volume if volume else None
+        market_stats = dict(unit_price=current, proceeds=proceeds, observed_at=observed_at, available=execution.available,
+                            avg_price=average, min_price=min(prices, default=None), max_price=max(prices, default=None),
+                            avg_change_pct=pct(current, average) if current is not None else None,
+                            history_days=len(history), volume=volume)
+        return dict(watch=watch, market=market_stats,
+                    production=self.production(market, item, watch, data) if craftable else None)
+
+    @staticmethod
+    def production(market, item, watch, data):
+        recipes = json.loads(item['recipe'])
+        if isinstance(recipes, dict):
+            recipes = [recipes]
+        recipe_index = integer(data, 'recipe_index', 0, 0, len(recipes) - 1)
+        output_per_batch = as_int(recipes[recipe_index], '@amountcrafted', 1)
+        if output_per_batch < 1:
+            return dict(status='unsupported')
+        batches = ceil(watch['quantity'] / output_per_batch)
+        if batches > 10_000:
+            return dict(status='quantity_limit')
+        default_city = watch['city'] if watch['city'] in ROUTE_CITIES else 'Caerleon'
+        city = choice(data, 'craft_city', ROUTE_CITIES, default_city)
+        buy_city = choice(data, 'buy_city', (*ROUTE_CITIES, 'best'), 'best')
+        terms = dict(item=item['item'], city=city, buy_city=buy_city, sell_city=watch['city'],
+                     quality=watch['quality'], premium=watch['premium'], batches=batches,
+                     recipe_index=recipe_index, focus=boolean(data, 'focus'))
+        if 'station_fee' in data:
+            terms['station_fee'] = number(data, 'station_fee')
+        active = bonuses(market)
+        instant = craft(market, terms, confirmed=active, refining=False)
+        order = craft(market, {**terms, 'buy_mode': 'order'}, confirmed=active, refining=False, include_options=False)
+        return dict(status='ok', city=city, buy_city=buy_city, batches=batches,
+                    instant=instant, order=order, recipe_options=instant['recipe_options'])
 
     def save(self, market, data):
         item = market.lookup(string(data, 'item', max_len=160))

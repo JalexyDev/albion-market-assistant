@@ -101,7 +101,20 @@ def recipe_options(market, recipes):
     return options
 
 
-def material_plan(market, recipe, city, batches, rate, overrides):
+def order_price(market, item, city, overrides):
+    if item in overrides:
+        return overrides[item], 'entered'
+    bids = market.depth(item, city, 1, 'buy')
+    if bids:
+        return bids[0]['price'], 'planned'
+    if bids is None:
+        quote = market.latest_quote(item, city, 1, BUY)
+        if quote:
+            return quote['price'], 'planned'
+    return None, 'unavailable'
+
+
+def material_plan(market, recipe, city, batches, rate, overrides, buy_mode, setup_rate):
     materials = []
     unsupported = [key for key in ('currency', 'standing', 'playerfactionstanding', 'vanityunlocked')
                    if recipe.get(key)]
@@ -122,10 +135,21 @@ def material_plan(market, recipe, city, batches, rate, overrides):
             continue
         limit = as_int(resource, '@maxreturnamount', as_int(resource, '@count', 1)) * batches
         returned = min(qty * rate, max(0, limit))
-        unit, source = price_for(market, item, city, 1, qty, overrides)
-        materials.append(dict(item=item, quantity=qty, unit_price=unit,
-                              cost=round(unit * (qty - returned), 2) if unit is not None else None,
-                              gross_cost=round(unit * qty, 2) if unit is not None else None,
+        candidates = []
+        for location in ROUTE_CITIES if city == 'best' else (city,):
+            if buy_mode == 'order':
+                unit, source = order_price(market, item, location, overrides)
+            else:
+                unit, source = price_for(market, item, location, 1, qty, overrides)
+            if unit is not None:
+                candidates.append((source == 'indicative', unit, location, source))
+        _, unit, location, source = min(candidates, default=(False, None, city, 'unavailable'))
+        gross = round(unit * qty, 2) if unit is not None else None
+        setup = charge(gross, setup_rate) if gross is not None else 0
+        materials.append(dict(item=item, name_ru=(linked['name_ru'] or item) if linked else item,
+                              quantity=qty, unit_price=unit, buy_city=location if unit is not None else None,
+                              cost=round(unit * (qty - returned) + setup, 2) if unit is not None else None,
+                              gross_cost=gross, order_fee=setup,
                               expected_return=round(returned, 4), price_source=source))
     return materials, unsupported
 
@@ -140,7 +164,8 @@ def craft(market, data, *, confirmed=None, refining=True, include_options=True):
     choice_index = integer(data, 'recipe_index', 0, 0, len(recipes) - 1)
     recipe = recipes[choice_index]
     city, qual = choice(data, 'city', ROUTE_CITIES, 'Bridgewatch'), quality(data)
-    buy_city = choice(data, 'buy_city', ROUTE_CITIES, city)
+    buy_city = choice(data, 'buy_city', (*ROUTE_CITIES, 'best'), city)
+    buy_mode = choice(data, 'buy_mode', ('instant', 'order'), 'instant')
     sell_city = choice(data, 'sell_city', CITIES, city)
     sell_mode = choice(data, 'sell_mode', ('instant', 'list'), 'instant')
     if sell_city == 'Black Market' and sell_mode == 'list':
@@ -166,20 +191,25 @@ def craft(market, data, *, confirmed=None, refining=True, include_options=True):
     for item in overrides:
         linked = market.lookup(item, required=False)
         normalized[linked['item'] if linked else item] = number(overrides, item, low=1)
-    materials, unsupported = material_plan(market, recipe, buy_city, batch, rate, normalized)
+    fees = fee_policy(data)
+    setup_rate = fees['setup'] if buy_mode == 'order' else 0
+    materials, unsupported = material_plan(market, recipe, buy_city, batch, rate, normalized, buy_mode, setup_rate)
     missing = [material['item'] for material in materials if material['cost'] is None]
     quantity = as_int(recipe, '@amountcrafted', 1) * batch
     recipe_silver = as_int(recipe, '@silver') * batch
-    cash = None if missing or unsupported else sum(material['gross_cost'] for material in materials) + recipe_silver + fee
+    order_fee = sum(material['order_fee'] for material in materials)
+    cash = (None if missing or unsupported else
+            sum(material['gross_cost'] for material in materials) + recipe_silver + fee + order_fee)
     total = None if missing or unsupported else sum(material['cost'] for material in materials) + recipe_silver + fee
-    fees = fee_policy(data)
     sell_setup = fees['setup'] if sell_mode == 'list' else 0
     sale_price = number(data, 'sale_unit_price', low=1) if data.get('sale_unit_price') is not None else None
+    gross_sale = None
     sale_source = 'entered' if sale_price is not None else 'unavailable'
     if sale_price is None and sell_mode == 'instant':
         levels = market.depth(row['item'], sell_city, qual, 'buy')
         if levels and sum(level['amount'] for level in levels) >= quantity:
-            sale_price = fill([(level['price'], level['amount']) for level in levels], quantity) / quantity
+            gross_sale = fill([(level['price'], level['amount']) for level in levels], quantity)
+            sale_price = gross_sale / quantity
             sale_source = 'orderbook'
         elif levels is None:
             quote = market.latest_quote(row['item'], sell_city, qual, BUY)
@@ -189,14 +219,16 @@ def craft(market, data, *, confirmed=None, refining=True, include_options=True):
         quote = market.latest_quote(row['item'], sell_city, qual, SELL)
         if quote:
             sale_price, sale_source = quote['price'], 'indicative'
-    gross_sale = quantity * sale_price if sale_price is not None else None
+    if gross_sale is None and sale_price is not None:
+        gross_sale = quantity * sale_price
     net = None if gross_sale is None else gross_sale - charge(gross_sale, fees['tax']) - charge(gross_sale, sell_setup)
     break_even = None
     if total is not None and quantity and total >= 0:
         break_even = ceil(total / (quantity * (1 - float(fees['tax'] + sell_setup))))
         while break_even * quantity - charge(break_even * quantity, fees['tax']) - charge(break_even * quantity, sell_setup) < total:
             break_even += 1
-    ready, ready_source = price_for(market, row['item'], buy_city, qual, quantity, normalized)
+    ready, ready_source = price_for(market, row['item'], city if buy_city == 'best' else buy_city,
+                                    qual, quantity, normalized)
     savings = 0
     refinements = []
     if refining:
@@ -209,7 +241,7 @@ def craft(market, data, *, confirmed=None, refining=True, include_options=True):
             child_recipe = options[0] if isinstance(options, list) else options
             sub_batches = ceil(material['quantity'] / as_int(child_recipe, '@amountcrafted', 1))
             # Evaluate a single refining stage at the chosen city; its own inputs use market prices.
-            sub_data = dict(item=material['item'], city=city, buy_city=buy_city, batches=sub_batches,
+            sub_data = dict(item=material['item'], city=city, buy_city=material['buy_city'] or city, batches=sub_batches,
                             material_prices=normalized, station_fee=number(data, 'refining_station_fee', 0))
             estimate = craft(market, sub_data, confirmed=confirmed, refining=False, include_options=False)
             base = material['gross_cost']
@@ -221,6 +253,7 @@ def craft(market, data, *, confirmed=None, refining=True, include_options=True):
     result = dict(item=row['item'], ingredients=materials, output_quantity=quantity,
                 total_cost=None if total is None else round(total, 2),
                 cash_required=None if cash is None else round(cash, 2),
+                buy_order_fee=order_fee, net_sale=None if net is None else round(net, 2),
                 unit_cost=round(total / quantity, 2) if total is not None and quantity else None,
                 break_even=break_even, missing_items=missing, unsupported_requirements=unsupported,
                 recipe_count=len(recipes), recipe_index=choice_index, applied_return_rate=round(rate, 5),

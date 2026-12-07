@@ -197,6 +197,32 @@ class ServerTest(unittest.TestCase):
         self.assertGreater(result['roi_pct'], 100)
         self.assertEqual(result['station_fee_entered'], True)
 
+    def test_watch_details_compare_volume_weighted_sales_and_real_material_costs(self):
+        book = lambda price: dict(price=price, amount=4, updated_at=stamp(-0.2))
+        with closing(sqlite3.connect(self.db_path)) as db, db:
+            store_depth(db, [
+                dict(item_id=MATERIAL, city='Bridgewatch', quality=1, buy=[book(20)], sell=[book(40)]),
+                dict(item_id=MATERIAL, city='Martlock', quality=1, buy=[book(25)], sell=[book(31)]),
+            ], [MATERIAL], stamp(-0.1))
+            db.executemany('INSERT INTO history VALUES (?,?,1,24,?,?,?,?)', [
+                (ITEM, 'Martlock', stamp(-2), 100, 20, stamp(-1)),
+                (ITEM, 'Martlock', stamp(-1), 200, 10, stamp(0)),
+                (ITEM, 'Martlock', stamp(0), 500, 100, stamp(0)),
+            ])
+        watch = self.send('price-watches', item=ITEM, city='Martlock', quantity=2, premium=True)
+        detail = self.get('price-watches/detail', id=watch['id'], station_fee=3)
+        market, production = detail['market'], detail['production']
+        self.assertEqual((market['unit_price'], market['avg_change_pct'], market['history_days']), (160, 20, 2))
+        self.assertEqual(market['proceeds'], 307)
+        instant, order = production['instant'], production['order']
+        self.assertEqual(instant['ingredients'][0]['buy_city'], 'Martlock')
+        self.assertEqual(instant['cash_required'], 132)
+        self.assertEqual(order['ingredients'][0]['buy_city'], 'Bridgewatch')
+        self.assertEqual(order['ingredients'][0]['price_source'], 'planned')
+        self.assertEqual((order['cash_required'], order['buy_order_fee'], order['net_sale']), (90, 2, 307))
+        self.assertGreater(order['profit'], instant['profit'])
+        self.assertEqual(self.get('price-alerts')['alerts'], [])
+
     def test_effective_orderbook_also_works_without_quotes(self):
         with closing(sqlite3.connect(self.db_path)) as db, db:
             db.execute('DELETE FROM quotes')

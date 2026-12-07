@@ -39,6 +39,7 @@ const navigation = [
     'Портфель',
   ),
   (Icons.handyman_outlined, Icons.handyman, 'Крафт'),
+  (Icons.bookmarks_outlined, Icons.bookmarks, 'Мои товары'),
 ];
 const digits = [
   LogicalKeyboardKey.digit1,
@@ -46,6 +47,7 @@ const digits = [
   LogicalKeyboardKey.digit3,
   LogicalKeyboardKey.digit4,
   LogicalKeyboardKey.digit5,
+  LogicalKeyboardKey.digit6,
 ];
 
 class MarketShell extends StatefulWidget {
@@ -165,7 +167,19 @@ class _MarketShellState extends State<MarketShell> {
         ),
       2 => TradesScreen(api: api, selection: tradeSelection),
       3 => PortfolioScreen(api: api, onTrade: openTrade),
-      _ => CraftScreen(api: api, selection: craftItem),
+      4 => CraftScreen(api: api, selection: craftItem),
+      _ => PriceWatchesScreen(
+          api: api,
+          active: destination == index,
+          onChart: (watch) => openCatalog(CatalogSelection(
+            item: MarketItem.fromJson(watch),
+            city: string(watch['city']),
+            quality: number(watch['quality'])?.toInt() ?? 1,
+            period: 1,
+            customPeriod: null,
+            range: periodRange(1, null),
+          )),
+        ),
     };
   }
 
@@ -220,11 +234,12 @@ class _MarketShellState extends State<MarketShell> {
                 ),
                 actions: [
                   IconButton(
-                    tooltip: 'Отслеживание цен',
+                    tooltip: 'Уведомления',
                     icon: const Icon(Icons.notifications_outlined),
                     onPressed: () => Navigator.of(context).push<void>(
                       MaterialPageRoute(
-                          builder: (_) => PriceWatchesScreen(api: current)),
+                          builder: (_) =>
+                              PriceNotificationsScreen(api: current)),
                     ),
                   ),
                   IconButton(
@@ -279,11 +294,11 @@ class _MarketShellState extends State<MarketShell> {
                                 .onlyShowSelected
                             : NavigationDestinationLabelBehavior.alwaysShow,
                         destinations: [
-                          for (final entry in navigation)
+                          for (final (index, entry) in navigation.indexed)
                             NavigationDestination(
                               icon: Icon(entry.$1),
                               selectedIcon: Icon(entry.$2),
-                              label: entry.$3,
+                              label: index == 5 ? 'Товары' : entry.$3,
                             ),
                         ],
                       ),
