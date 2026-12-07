@@ -298,18 +298,25 @@ def collect(db, runtime, limit, include_depth=True, intraday_batches=None, frequ
 
     def request(path, query=None):
         nonlocal requests, downloaded
-        requests += 1
-        try:
-            data, size = fetch(path, query)
-        except HTTPError as error:
-            if error.code == 429:
-                deadline = retry_at(error.headers, datetime.now(UTC))
-                with db:
-                    db.execute("INSERT OR REPLACE INTO collector_state VALUES ('source_backoff_until', ?)",
-                               (str(deadline),))
-            raise
-        downloaded += size
-        return data, size
+        for attempt in range(2):
+            requests += 1
+            try:
+                data, size = fetch(path, query)
+            except TimeoutError:
+                if attempt:
+                    raise
+                time.sleep(2)
+            except HTTPError as error:
+                if error.code == 429:
+                    deadline = retry_at(error.headers, datetime.now(UTC))
+                    with db:
+                        db.execute("INSERT OR REPLACE INTO collector_state VALUES ('source_backoff_until', ?)",
+                                   (str(deadline),))
+                error.close()
+                raise
+            else:
+                downloaded += size
+                return data, size
 
     def batch_request(index, endpoint):
         batch = batches[index]

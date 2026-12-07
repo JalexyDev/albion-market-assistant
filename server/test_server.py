@@ -117,6 +117,17 @@ class ServerTest(unittest.TestCase):
             collect(db, self.path, 0, frequent=True)
             source.assert_not_called()
 
+    def test_collector_retries_a_read_timeout_within_the_same_run(self):
+        with closing(sqlite3.connect(self.db_path)) as db, db:
+            db.execute("INSERT INTO collector_state VALUES ('catalog_version',?)", (CATALOG_VERSION,))
+        results = [({'ConfirmedAt': 'current'}, 1), TimeoutError('read timed out'), ([], 1), ([], 1), ([], 1)]
+        with closing(sqlite3.connect(self.db_path)) as db, patch('collector.time.sleep'), \
+                patch('collector.fetch', side_effect=results) as source:
+            collect(db, self.path, 1, intraday_batches=0, frequent=True)
+            self.assertEqual(source.call_args_list[1], source.call_args_list[2])
+            self.assertEqual(source.call_count, 5)
+            self.assertEqual(db.execute("SELECT value FROM collector_state WHERE key='market_cursor'").fetchone()[0], '1')
+
     def test_depth_weighting_partial_fill_and_fallback(self):
         filled = self.send('trade', item=ITEM, buy_city='Bridgewatch', sell_city='Martlock', quantity=4,
                            premium=True)
