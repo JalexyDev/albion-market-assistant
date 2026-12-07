@@ -1,0 +1,13 @@
+[Unit]
+Description=Albion Market Assistant API
+
+[Service]
+WorkingDirectory=%h/.local/share/albion-market-assistant
+EnvironmentFile=%h/.config/albion-market-assistant/api.env
+ExecStart=/usr/bin/python3 -X utf8 server/api.py --runtime runtime
+Restart=on-failure
+RestartSec=5
+UMask=0077
+
+[Install]
+WantedBy=default.target

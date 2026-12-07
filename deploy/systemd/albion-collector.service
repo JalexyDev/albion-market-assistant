@@ -1,0 +1,9 @@
+[Unit]
+Description=Collect Albion Asia market observations
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/.local/share/albion-market-assistant
+ExecStart=/usr/bin/python3 -X utf8 server/collector.py --runtime runtime --frequent
+Nice=10
+UMask=0077

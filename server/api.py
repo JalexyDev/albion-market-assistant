@@ -32,6 +32,10 @@ else:
 
 LOGGER = logging.getLogger(__name__)
 MAX_BODY = 128 * 1024
+ALERT_DELIVERY_ROUTES = {
+    ('GET', '/v1/price-alerts/pending'),
+    ('POST', '/v1/price-alerts/delivered'),
+}
 
 
 @dataclass(frozen=True)
@@ -42,6 +46,7 @@ class Config:
     scheme: str = 'http'
     token: str | None = None
     web_root: Path | None = None
+    alert_delivery_token: str | None = None
 
 
 def date_now():
@@ -134,7 +139,7 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError('Duplicate Origin', 'forbidden_origin', 403)
         return origin_headers[0] if origin_headers else None
 
-    def check_access(self, *, auth):
+    def check_access(self, method, path):
         config = self.app.config
         hosts = self.headers.get_all('Host', [])
         if len(hosts) != 1 or hosts[0].lower() not in config.hosts:
@@ -143,11 +148,16 @@ class Handler(BaseHTTPRequestHandler):
         allowed_origins = config.origins | {f'{config.scheme}://{hosts[0].lower()}'}
         if origin is not None and origin not in allowed_origins:
             raise ApiError('Origin is outside the configured allowlist', 'forbidden_origin', 403)
-        if auth and config.token:
-            header = self.headers.get('Authorization', '').encode()
-            expected = ('Bearer ' + config.token).encode()
-            if not compare_digest(header, expected):
-                raise ApiError('Bearer token required', 'unauthorized', 401)
+        if method != 'OPTIONS' and path.startswith('/v1/') and config.token:
+            headers = self.headers.get_all('Authorization', [])
+            if len(headers) == 1:
+                header = headers[0].encode()
+                if compare_digest(header, ('Bearer ' + config.token).encode()):
+                    return
+                if ((method, path) in ALERT_DELIVERY_ROUTES and config.alert_delivery_token
+                        and compare_digest(header, ('Bearer ' + config.alert_delivery_token).encode())):
+                    return
+            raise ApiError('Bearer token required', 'unauthorized', 401)
 
     def handle_http(self, method):
         self.body_read = False
@@ -158,7 +168,7 @@ class Handler(BaseHTTPRequestHandler):
             if parsed.scheme or parsed.netloc or parsed.fragment or not parsed.path.startswith('/'):
                 raise ApiError('Use an origin-form request URL')
             path = parsed.path
-            self.check_access(auth=path.startswith('/v1/') and method != 'OPTIONS')
+            self.check_access(method, path)
             if method == 'OPTIONS' and path.startswith('/v1/'):
                 self.send_response(204)
                 self.common_headers()
@@ -320,8 +330,12 @@ def main():
     if not 1 <= args.port <= 65535:
         parser.error('--port must be between 1 and 65535')
     token = os.environ.get('ALBION_API_TOKEN') or None
-    if token and (len(token) < 24 or not token.isascii() or any(not 33 <= ord(ch) <= 126 for ch in token)):
-        parser.error('ALBION_API_TOKEN must contain at least 24 printable ASCII characters without spaces')
+    delivery_token = os.environ.get('ALBION_ALERT_DELIVERY_TOKEN') or None
+    for name, value in (('ALBION_API_TOKEN', token), ('ALBION_ALERT_DELIVERY_TOKEN', delivery_token)):
+        if value and (len(value) < 24 or any(not 33 <= ord(ch) <= 126 for ch in value)):
+            parser.error(f'{name} must contain at least 24 printable ASCII characters without spaces')
+    if delivery_token and (not token or delivery_token == token):
+        parser.error('ALBION_ALERT_DELIVERY_TOKEN requires a distinct ALBION_API_TOKEN')
     tls = args.cert is not None and args.key is not None
     if bool(args.cert) != bool(args.key):
         parser.error('--cert and --key must be supplied together')
@@ -341,7 +355,7 @@ def main():
         hosts.update(('localhost', '127.0.0.1', str(address)))
     hosts.update(host.lower() for host in args.allowed_host)
     config = Config(args.runtime, frozenset(hosts), frozenset(args.allowed_origin), scheme, token,
-                    args.web_root.resolve() if args.web_root else None)
+                    args.web_root.resolve() if args.web_root else None, delivery_token)
     logging.basicConfig(level=logging.INFO, format='%(asctime)s %(message)s')
     context = None
     if tls:

@@ -13,6 +13,12 @@
 
 Оба сетевых варианта требуют `ALBION_API_TOKEN` в среде процесса API. Используйте минимум 24 печатных ASCII-символа без пробелов. Клиент передаёт токен в `Authorization: Bearer`. Храните токен и ключи в конфигурации хоста. Адрес API, сертификат и доступность с устройств проверяются в соответствующей сети.
 
+### Пользовательские службы Linux
+
+Положите каталог `server` и восстановленный `runtime` в `~/.local/share/albion-market-assistant`, а файлы из `deploy/systemd` — в `~/.config/systemd/user`. Храните переменные `ALBION_API_TOKEN` и при необходимости `ALBION_ALERT_DELIVERY_TOKEN` в `~/.config/albion-market-assistant/api.env` с правами `0600`. API по умолчанию слушает loopback. Для внешнего доступа настройте HTTPS-прокси и примените параметры `--trusted-proxy` и `--allowed-host` через переопределение `ExecStart`.
+
+Включите linger для пользователя, выполните `systemctl --user daemon-reload` и `systemctl --user enable --now albion-api.service`. Таймер `albion-collector.timer` включайте после остановки старого сборщика и финального переноса данных.
+
 ## Клиент
 
 После `flutter pub get` из каталога `client` используйте команды ниже. Для другого адреса API передайте клиенту `--dart-define=ALBION_API_URL=https://<адрес>` или укажите его в интерфейсе при запуске.

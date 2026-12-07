@@ -1,5 +1,6 @@
 import concurrent.futures
 from contextlib import closing
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from email.message import Message
 import http.client
@@ -475,6 +476,8 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(closed['items'][0]['name_ru'], 'Стальные доспехи')
 
     def test_http_auth_cors_and_json(self):
+        delivery_token = 'delivery-token-over-24-characters'
+        self.app.config = replace(self.app.config, alert_delivery_token=delivery_token)
         with create_server(self.app, '127.0.0.1', 0) as server:
             thread = threading.Thread(target=server.serve_forever)
             thread.start()
@@ -490,6 +493,13 @@ class ServerTest(unittest.TestCase):
                 self.assertEqual(request('GET', '/v1/status')[0], 401)
                 headers = {'Authorization': 'Bearer ' + TOKEN}
                 self.assertEqual(request('GET', '/v1/status', headers)[1]['depth_count'], 4)
+                agent = {'Authorization': 'Bearer ' + delivery_token}
+                self.assertEqual(request('GET', '/v1/price-alerts/pending', agent)[0], 200)
+                self.assertEqual(request('POST', '/v1/price-alerts/delivered',
+                                         {**agent, 'Content-Type': 'application/json'}, '{"ids":[1]}')[0], 200)
+                for private in ('/v1/status', '/v1/portfolio', '/v1/price-watches'):
+                    self.assertEqual(request('GET', private, agent)[0], 401)
+                self.assertEqual(request('POST', '/v1/price-alerts/pending', agent, '{}')[0], 401)
                 self.assertEqual(request('GET', '/v1/status', {**headers, 'Host':'untrusted'})[0], 403)
                 self.assertEqual(request('POST', '/v1/portfolio', {**headers,'Origin':'https://untrusted.test'}, '{}')[0], 403)
                 self.assertEqual(request('POST', '/v1/portfolio', headers, '{}')[0], 415)
