@@ -287,7 +287,7 @@ class _CraftScreenState extends State<CraftScreen> {
                             RadioListTile<int>(
                               contentPadding: EdgeInsets.zero,
                               value: index.toInt(),
-                              title: Text(_recipeMaterials(option)),
+                              title: _RecipeMaterials(option),
                               subtitle: Text(_recipeOutput(option)),
                             ),
                       ],
@@ -428,10 +428,15 @@ class _CraftScreenState extends State<CraftScreen> {
       contentPadding: EdgeInsets.zero,
       leading: ItemIcon(item),
       title: Text(item.title),
-      subtitle: Text([
-        if (selectedRecipe != null) _recipeMaterials(selectedRecipe),
-        'Цена ${amount(entry['sell_unit'])} · себестоимость ${amount(entry['unit_cost'])} · в день ${amount(entry['daily_volume'])}',
-      ].join('\n')),
+      subtitle: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (selectedRecipe != null) _RecipeMaterials(selectedRecipe),
+          Text(
+            'Цена ${amount(entry['sell_unit'])} · себестоимость ${amount(entry['unit_cost'])} · в день ${amount(entry['daily_volume'])}',
+          ),
+        ],
+      ),
       trailing: Text(percent(entry['roi_pct']),
           style: const TextStyle(color: positiveInk)),
       onTap: () => edit(() => selectItem(item, recommendation: entry)),
@@ -439,13 +444,33 @@ class _CraftScreenState extends State<CraftScreen> {
   }
 }
 
-String _recipeMaterials(Json option) {
-  final materials = objects(option['materials']);
-  if (materials.isEmpty) return '${_recipeOutput(option)} за партию';
-  return materials.map((row) {
-    final material = MarketItem.fromJson(row);
-    return '${material.title} × ${amount(row['quantity'])}';
-  }).join(' + ');
+class _RecipeMaterials extends StatelessWidget {
+  const _RecipeMaterials(this.option);
+
+  final Json option;
+
+  @override
+  Widget build(BuildContext context) {
+    final materials = objects(option['materials']);
+    if (materials.isEmpty) return Text('${_recipeOutput(option)} за партию');
+    return Wrap(
+      spacing: 9,
+      runSpacing: 3,
+      children: materials.map((row) {
+        final material = MarketItem.fromJson(row);
+        return Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ItemIcon(material, size: 23),
+            const SizedBox(width: 5),
+            Flexible(
+              child: Text('${material.title} × ${amount(row['quantity'])}'),
+            ),
+          ],
+        );
+      }).toList(),
+    );
+  }
 }
 
 String _recipeOutput(Json option) {

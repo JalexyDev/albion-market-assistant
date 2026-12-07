@@ -685,7 +685,16 @@ void main() {
     await tester.ensureVisible(calculate);
     await tester.tap(calculate);
     await tester.pumpAndSettle();
-    expect(find.text('Ткань × 4'), findsOneWidget);
+    final recipeOptions = find.byType(RadioListTile<int>);
+    expect(
+      find.descendant(of: recipeOptions, matching: find.text('Ткань × 4')),
+      findsOneWidget,
+    );
+    final ingredientIcons = tester.widgetList<ItemIcon>(
+      find.descendant(of: recipeOptions, matching: find.byType(ItemIcon)),
+    );
+    expect(ingredientIcons.map((icon) => icon.item.id),
+        ['T4_LEATHER', 'T4_CLOTH']);
     expect(find.text('Выход 2 шт.'), findsOneWidget);
     final otherRecipe = find.text('Кожа × 8');
     await tester.ensureVisible(otherRecipe);
