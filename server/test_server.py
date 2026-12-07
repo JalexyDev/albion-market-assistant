@@ -1,7 +1,9 @@
 import concurrent.futures
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
+from email.message import Message
 import http.client
+from io import BytesIO
 import json
 from pathlib import Path
 import sqlite3
@@ -12,10 +14,10 @@ from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 
 from api import Application, Config, create_server
-from collector import SCHEMA, collect_intraday, expire, import_catalog, store_depth
+from collector import SCHEMA, collect, collect_intraday, expire, import_catalog, store_depth
 from forecast import revisions
 from market import CITIES, Market, market_connection, sql_time
-from storage import SCHEMA as EXTENSIONS
+from storage import CATALOG_VERSION, SCHEMA as EXTENSIONS
 
 NOW = datetime(2026, 12, 6, 12, tzinfo=UTC)
 ITEM = 'T4_ARMOR_PLATE_SET1'
@@ -82,6 +84,36 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(len(data['history']), 5)
         self.assertEqual(data['quotes'][0]['freshness'], 'fresh')
         self.assertEqual(len(self.get('rankings', city='Bridgewatch')['items']), 1)
+
+    def test_frequent_collection_scans_market_rotates_history_and_honors_reset(self):
+        with closing(sqlite3.connect(self.db_path)) as db, db:
+            db.executemany('INSERT INTO catalog VALUES (?,?,NULL)',
+                           ((f'TEST_{index:03}', '',) for index in range(40)))
+            db.execute("INSERT INTO collector_state VALUES ('catalog_version',?)", (CATALOG_VERSION,))
+        with closing(sqlite3.connect(self.db_path)) as db, patch('collector.time.sleep'), \
+                patch('collector.fetch', side_effect=lambda path, _: (
+                    {'ConfirmedAt': 'current'} if path == 'festivities' else [], 1)) as source:
+            history_batches = []
+            for _ in range(2):
+                source.reset_mock()
+                collect(db, self.path, 0, frequent=True)
+                paths = [call.args[0] for call in source.call_args_list]
+                self.assertEqual(sum(path.startswith('prices/') for path in paths), 2)
+                self.assertEqual(sum(path.startswith('orderbook/') for path in paths), 2)
+                history_batches.append([call.args[0] for call in source.call_args_list
+                                        if (call.args[1] or {}).get('time-scale') == 24])
+            self.assertEqual([len(result) for result in history_batches], [1, 1])
+            self.assertNotEqual(history_batches[0], history_batches[1])
+            headers = Message()
+            headers['RateLimit-Reset'] = str(int(datetime.now(UTC).timestamp()) + 3600)
+            source.reset_mock(side_effect=True)
+            with closing(HTTPError('https://east.albion-online-data.com', 429, 'Throttled', headers, BytesIO())) as error:
+                source.side_effect = error
+                collect(db, self.path, 0, frequent=True)
+            source.assert_called_once_with('festivities', None)
+            source.reset_mock()
+            collect(db, self.path, 0, frequent=True)
+            source.assert_not_called()
 
     def test_depth_weighting_partial_fill_and_fallback(self):
         filled = self.send('trade', item=ITEM, buy_city='Bridgewatch', sell_city='Martlock', quantity=4,

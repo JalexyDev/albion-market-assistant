@@ -4,6 +4,7 @@ import calendar
 from contextlib import closing
 import ctypes
 from datetime import UTC, datetime, timedelta
+from email.utils import parsedate_to_datetime
 import gzip
 from itertools import batched
 import json
@@ -96,6 +97,7 @@ def import_catalog(db, runtime):
         merge_aliases(db, aliases)
         db.execute("INSERT OR REPLACE INTO collector_state VALUES ('catalog_version', ?)", (CATALOG_VERSION,))
         db.execute("DELETE FROM collector_state WHERE key='cursor'")
+        db.execute("DELETE FROM collector_state WHERE key='market_cursor'")
         db.execute("DELETE FROM collector_state WHERE key='intraday_cursor'")
         db.execute("""INSERT INTO collector_state (key,value)
             SELECT 'previous_collection',MAX(last_success) FROM batch_history HAVING COUNT(*)>0
@@ -210,7 +212,7 @@ def store_depth(db, data, ids, received):
         WHERE excluded.received>=depth_books.received''', rows)
 
 
-def collect_intraday(db, batches, now, budget):
+def collect_intraday(db, batches, now, budget, request=None):
     if not budget:
         return 0, 0, 0, 'skipped'
     saved = db.execute("SELECT value FROM collector_state WHERE key='intraday_cursor'").fetchone()
@@ -229,7 +231,7 @@ def collect_intraday(db, batches, now, budget):
                   'date': start.isoformat(), 'end_date': now.date().isoformat()}
         try:
             time.sleep(1.1)
-            data, size = fetch(f'history/{ids}', params)
+            data, size = (request or fetch)(f'history/{ids}', params)
             requests += 1
             downloaded += size
             received = datetime.now(UTC).replace(tzinfo=None).isoformat(timespec='microseconds')
@@ -244,7 +246,31 @@ def collect_intraday(db, batches, now, budget):
     return requests, downloaded, completed, status
 
 
-def collect(db, runtime, limit, include_depth=True, intraday_batches=12):
+def retry_at(headers, now):
+    candidates = []
+    if (reset := headers.get('RateLimit-Reset', '')).isdigit():
+        candidates.append(int(reset))
+    if (retry := headers.get('Retry-After', '')).isdigit():
+        candidates.append(now.timestamp() + int(retry))
+    elif retry:
+        try:
+            candidates.append(parsedate_to_datetime(retry).timestamp())
+        except (ValueError, TypeError, OverflowError):
+            pass
+    return max(*candidates, now.timestamp() + 1) if candidates else now.timestamp() + 300
+
+
+def store_batch(db, endpoint, data, batch, received):
+    with db:
+        if endpoint == 'prices':
+            db.executemany('INSERT OR IGNORE INTO quotes VALUES (?, ?, ?, ?, ?, ?, ?)', quotes(data, received))
+        elif endpoint == 'history':
+            db.executemany(UPSERT_HISTORY, history(data, received))
+        else:
+            store_depth(db, data, batch, received)
+
+
+def collect(db, runtime, limit, include_depth=True, intraday_batches=None, frequent=False):
     started, cpu_started = time.monotonic(), time.process_time()
     db.executescript(SCHEMA)
     db.execute('PRAGMA journal_mode=WAL')
@@ -254,60 +280,83 @@ def collect(db, runtime, limit, include_depth=True, intraday_batches=12):
         import_catalog(db, runtime)
     items = [row[0] for row in db.execute('SELECT item FROM catalog ORDER BY item')]
     batches = list(batched(items, 35))
-    saved = db.execute("SELECT value FROM collector_state WHERE key='cursor'").fetchone()
+    cursor_key = 'market_cursor' if frequent else 'cursor'
+    saved = db.execute('SELECT value FROM collector_state WHERE key=?', (cursor_key,)).fetchone()
     if not batches:
         raise ValueError('Catalog is empty')
     cursor = int(saved[0]) % len(batches) if saved else 0
     now = datetime.now(UTC)
     received = now.replace(tzinfo=None).isoformat(timespec='seconds')
     requests = downloaded = completed = 0
+    history_completed = 0
     status = 'ok'
-    try:
-        data, size = fetch('festivities')
-        db.execute('INSERT OR IGNORE INTO festivities VALUES (?, ?)', (data['ConfirmedAt'], json.dumps(data)))
-        db.commit()
+    if intraday_batches is None:
+        intraday_batches = 1 if frequent else 12
+    backoff = db.execute("SELECT value FROM collector_state WHERE key='source_backoff_until'").fetchone()
+    if backoff and float(backoff[0]) > now.timestamp():
+        status = 'source backoff'
+
+    def request(path, query=None):
+        nonlocal requests, downloaded
         requests += 1
+        try:
+            data, size = fetch(path, query)
+        except HTTPError as error:
+            if error.code == 429:
+                deadline = retry_at(error.headers, datetime.now(UTC))
+                with db:
+                    db.execute("INSERT OR REPLACE INTO collector_state VALUES ('source_backoff_until', ?)",
+                               (str(deadline),))
+            raise
         downloaded += size
+        return data, size
+
+    def batch_request(index, endpoint):
+        batch = batches[index]
+        ids = ','.join(quote(item, safe='') for item in batch) + '.json'
+        query = {'locations': CITIES, 'qualities': '1,2,3,4,5'}
+        if endpoint == 'history':
+            previous = db.execute('SELECT last_success FROM batch_history WHERE first_item=?', (batch[0],)).fetchone()
+            start = three_months_ago(now).date()
+            if previous:
+                start = max(start, datetime.fromisoformat(previous[0]).date() - timedelta(days=3))
+            query = {'locations': CITIES, 'time-scale': 24,
+                     'date': start.isoformat(), 'end_date': now.date().isoformat()}
+        # Keep compressed traffic below 300 requests per five minutes.
+        time.sleep(1.1)
+        data, _ = request(f'{endpoint}/{ids}', query)
+        store_batch(db, endpoint, data, batch, datetime.now(UTC).replace(tzinfo=None).isoformat())
+
+    def record_history(index):
+        db.execute("INSERT OR REPLACE INTO collector_state VALUES ('cursor', ?)", (str(index + 1),))
+        db.execute('INSERT OR REPLACE INTO batch_history VALUES (?, ?)', (batches[index][0], received))
+
+    try:
+        if status == 'ok':
+            data, _ = request('festivities')
+            with db:
+                db.execute('INSERT OR IGNORE INTO festivities VALUES (?, ?)', (data['ConfirmedAt'], json.dumps(data)))
     except HTTPError as error:
         if error.code != 404:
             status = f'festivities HTTP {error.code}'
     except (OSError, ValueError, KeyError, TypeError) as error:
         status = f'festivities {type(error).__name__}: {error}'
     for offset in range(min(limit or len(batches), len(batches))):
-        if status == 'festivities HTTP 429':
+        if status in ('source backoff', 'festivities HTTP 429'):
             break
         index = (cursor + offset) % len(batches)
-        ids = ','.join(quote(item, safe='') for item in batches[index]) + '.json'
-        params = {'locations': CITIES}
-        first_item = batches[index][0]
-        previous = db.execute('SELECT last_success FROM batch_history WHERE first_item=?', (first_item,)).fetchone()
-        start_date = three_months_ago(now).date()
-        if previous:
-            last_success = datetime.fromisoformat(previous[0]).date()
-            start_date = max(start_date, last_success - timedelta(days=3))
         try:
-            endpoints = ('prices', 'history', 'orderbook') if include_depth else ('prices', 'history')
+            endpoints = ['prices'] if frequent else ['prices', 'history']
+            if include_depth:
+                endpoints.append('orderbook')
             for endpoint in endpoints:
-                # The published sustained ceiling is 300 requests per five minutes.
-                time.sleep(1.1)
-                query = {
-                    **params, 'time-scale': 24, 'date': start_date.isoformat(), 'end_date': now.date().isoformat(),
-                } if endpoint == 'history' else {**params, 'qualities': '1,2,3,4,5'}
-                data, size = fetch(f'{endpoint}/{ids}', query)
-                endpoint_received = datetime.now(UTC).replace(tzinfo=None).isoformat(timespec='microseconds')
-                requests += 1
-                downloaded += size
-                with db:
-                    if endpoint == 'prices':
-                        db.executemany('INSERT OR IGNORE INTO quotes VALUES (?, ?, ?, ?, ?, ?, ?)',
-                                       quotes(data, endpoint_received))
-                    elif endpoint == 'history':
-                        db.executemany(UPSERT_HISTORY, history(data, endpoint_received))
-                    else:
-                        store_depth(db, data, batches[index], endpoint_received)
+                batch_request(index, endpoint)
             with db:
-                db.execute("INSERT OR REPLACE INTO collector_state VALUES ('cursor', ?)", (str(index + 1),))
-                db.execute('INSERT OR REPLACE INTO batch_history VALUES (?, ?)', (first_item, received))
+                if frequent:
+                    db.execute('INSERT OR REPLACE INTO collector_state VALUES (?, ?)', (cursor_key, str(index + 1)))
+                else:
+                    record_history(index)
+                    history_completed += 1
             completed += 1
         except (OSError, ValueError, KeyError, TypeError) as error:
             if isinstance(error, HTTPError):
@@ -315,17 +364,36 @@ def collect(db, runtime, limit, include_depth=True, intraday_batches=12):
             else:
                 status = f'{type(error).__name__}: {error}'
             break
+    if completed:
+        with db:
+            db.execute("INSERT OR REPLACE INTO collector_state VALUES ('last_market_collection', ?)", (received,))
+    if frequent and completed and '429' not in status:
+        saved_history = db.execute("SELECT value FROM collector_state WHERE key='cursor'").fetchone()
+        history_cursor = int(saved_history[0]) % len(batches) if saved_history else 0
+        budget = min((len(batches) + 11) // 12, limit or len(batches))
+        for offset in range(budget):
+            index = (history_cursor + offset) % len(batches)
+            try:
+                batch_request(index, 'history')
+                with db:
+                    record_history(index)
+                history_completed += 1
+            except (OSError, ValueError, KeyError, TypeError) as error:
+                status = f'history HTTP {error.code}' if isinstance(error, HTTPError) else f'history: {error}'
+                break
     intraday = (0, 0, 0, 'skipped')
     if completed and '429' not in status:
-        intraday = collect_intraday(db, batches, now, min(intraday_batches, limit) if limit else intraday_batches)
-    intraday_requests, intraday_bytes, intraday_completed, intraday_status = intraday
+        intraday = collect_intraday(db, batches, now, min(intraday_batches, limit) if limit else intraday_batches,
+                                   request)
+    intraday_requests, _, intraday_completed, intraday_status = intraday
     with db:
         expire(db, now)
     db.execute('PRAGMA wal_checkpoint(TRUNCATE)')
     metrics = dict(status=status, observed_at=received, wall_seconds=round(time.monotonic() - started, 2),
                    cpu_seconds=round(time.process_time() - cpu_started, 2), peak_ram_bytes=peak_memory_bytes(),
-                   db_bytes=(runtime / 'market.sqlite3').stat().st_size, downloaded_bytes=downloaded + intraday_bytes,
-                   requests=requests + intraday_requests, batches_completed=completed, total_batches=len(batches),
+                   db_bytes=(runtime / 'market.sqlite3').stat().st_size, downloaded_bytes=downloaded,
+                   requests=requests, batches_completed=completed, total_batches=len(batches),
+                   history_batches_completed=history_completed, mode='frequent' if frequent else 'full',
                    intraday_batches_completed=intraday_completed, intraday_requests=intraday_requests,
                    intraday_status=intraday_status,
                    rows={table: db.execute(f'SELECT count(*) FROM {table}').fetchone()[0]
@@ -341,11 +409,13 @@ if __name__ == '__main__':
     parser.add_argument('--runtime', type=Path, required=True)
     parser.add_argument('--limit-batches', type=int, default=0, help='0 collects the entire catalogue')
     parser.add_argument('--no-depth', action='store_true', help='skip fetching orderbook snapshots')
-    parser.add_argument('--intraday-batches', type=int, default=12,
-                        help='additional batches of 6-hour history per run (0 disables them)')
+    parser.add_argument('--intraday-batches', type=int,
+                        help='additional batches of 6-hour history (default: 12 full or 1 frequent; 0 disables them)')
+    parser.add_argument('--frequent', action='store_true',
+                        help='fetch all current market data and rotate daily history across 12 half-hour runs')
     args = parser.parse_args()
-    if args.limit_batches < 0 or args.intraday_batches < 0:
+    if args.limit_batches < 0 or (args.intraday_batches is not None and args.intraday_batches < 0):
         parser.error('batch limits must be nonnegative')
     args.runtime.mkdir(parents=True, exist_ok=True)
     with closing(sqlite3.connect(args.runtime / 'market.sqlite3', timeout=30)) as connection:
-        collect(connection, args.runtime, args.limit_batches, not args.no_depth, args.intraday_batches)
+        collect(connection, args.runtime, args.limit_batches, not args.no_depth, args.intraday_batches, args.frequent)

@@ -268,7 +268,10 @@ class Market:
             SELECT last_success AS value FROM batch_history
             UNION ALL SELECT value FROM collector_state WHERE key='previous_collection'
         )""").fetchone()[0]
-        return dict(region='Asia', last_collected_at=iso(collector), last_history_at=iso(collector),
+        market_run = self.db.execute(
+            "SELECT value FROM collector_state WHERE key='last_market_collection'").fetchone()
+        return dict(region='Asia', last_collected_at=iso(max(collector or '', market_run[0]) if market_run else collector),
+                    last_history_at=iso(collector),
                     catalog_count=counts['catalog'], quote_count=counts['quotes'], depth_count=levels,
                     depth_book_count=counts['depth_books'],
                     cities=CITIES, categories=self.categories())
