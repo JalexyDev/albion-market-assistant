@@ -1,4 +1,3 @@
-from base64 import b64encode
 import concurrent.futures
 from contextlib import closing
 from dataclasses import replace
@@ -14,6 +13,7 @@ import threading
 import unittest
 from unittest.mock import Mock, patch
 from urllib.error import HTTPError
+from urllib.parse import urlencode
 
 from api import Application, Config, create_server
 from collector import SCHEMA, collect, collect_intraday, expire, import_catalog, store_depth
@@ -524,20 +524,43 @@ class ServerTest(unittest.TestCase):
             thread = threading.Thread(target=server.serve_forever)
             thread.start()
 
-            def request(method, path, headers=None, body=None):
+            def raw_request(method, path, headers=None, body=None):
                 with closing(http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=5)) as conn:
                     conn.request(method, path, body=body, headers={'Host':'localhost', **(headers or {})})
                     response = conn.getresponse()
-                    return response.status, json.loads(response.read())
+                    return response.status, dict(response.getheaders()), response.read()
+
+            def request(method, path, headers=None, body=None):
+                status, _, data = raw_request(method, path, headers, body)
+                return status, json.loads(data)
 
             try:
                 self.assertEqual(request('GET', '/health')[0], 200)
-                self.assertEqual(request('GET', '/')[0], 401)
+                status, response_headers, _ = raw_request('GET', '/')
+                self.assertEqual((status, response_headers['Location']), (303, '/login'))
+                self.assertNotIn('WWW-Authenticate', response_headers)
+                status, _, page = raw_request('GET', '/login')
+                self.assertEqual(status, 200)
+                self.assertIn(b'autocomplete="username"', page)
+                self.assertIn(b'autocomplete="current-password"', page)
                 self.assertEqual(request('GET', '/v1/status')[0], 401)
                 headers = {'Authorization': 'Bearer ' + TOKEN}
-                owner = {'Authorization': 'Basic ' + b64encode(f'albion:{TOKEN}'.encode()).decode()}
+                form = {'Origin': 'http://localhost', 'Content-Type': 'application/x-www-form-urlencoded'}
+                credentials = dict(username='albion', password=TOKEN, remember='yes')
+                status, response_headers, _ = raw_request('POST', '/login', form,
+                                                          urlencode({**credentials, 'password': 'incorrect'}))
+                self.assertEqual(status, 401)
+                self.assertNotIn('Set-Cookie', response_headers)
+                self.assertEqual(raw_request('POST', '/login', {**form, 'Origin': 'https://outsider.test'},
+                                             urlencode(credentials))[0], 403)
+                status, response_headers, _ = raw_request('POST', '/login', form, urlencode(credentials))
+                self.assertEqual((status, response_headers['Location']), (303, '/'))
+                cookie = response_headers['Set-Cookie']
+                self.assertIn('HttpOnly; SameSite=Lax; Max-Age=2592000', cookie)
+                owner = {'Cookie': cookie.split(';')[0]}
                 self.assertEqual(request('GET', '/', owner), (200, {'web': True}))
                 self.assertEqual(request('GET', '/v1/status', owner)[0], 200)
+                self.assertEqual(request('GET', '/v1/status', {'Cookie': owner['Cookie'] + 'a'})[0], 401)
                 self.assertEqual(request('POST', '/v1/price-alerts/delivered',
                                          {**owner, 'Content-Type':'application/json'}, '{"ids":[1]}')[0], 401)
                 self.assertEqual(request('POST', '/v1/price-alerts/delivered',
@@ -545,7 +568,7 @@ class ServerTest(unittest.TestCase):
                                          '{"ids":[1]}')[0], 200)
                 self.assertEqual(request('GET', '/v1/status', headers)[1]['depth_count'], 4)
                 agent = {'Authorization': 'Bearer ' + delivery_token}
-                self.assertEqual(request('GET', '/', agent)[0], 401)
+                self.assertEqual(raw_request('GET', '/', agent)[0], 303)
                 self.assertEqual(request('GET', '/v1/price-alerts/pending', agent)[0], 200)
                 self.assertEqual(request('POST', '/v1/price-alerts/delivered',
                                          {**agent, 'Content-Type': 'application/json'}, '{"ids":[1]}')[0], 200)
@@ -556,6 +579,8 @@ class ServerTest(unittest.TestCase):
                 self.assertEqual(request('POST', '/v1/portfolio', {**headers,'Origin':'https://untrusted.test'}, '{}')[0], 403)
                 self.assertEqual(request('POST', '/v1/portfolio', headers, '{}')[0], 415)
                 self.assertEqual(request('POST', '/v1/portfolio', {**headers,'Content-Type':'application/json'}, '{"item":NaN}')[0], 400)
+                self.app.clock = lambda: NOW + timedelta(days=31)
+                self.assertEqual(request('GET', '/v1/status', owner)[0], 401)
             finally:
                 server.shutdown()
                 thread.join()

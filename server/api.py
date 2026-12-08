@@ -1,10 +1,10 @@
 """Local HTTP API for the Albion Asia market assistant."""
 import argparse
-from base64 import b64encode
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from hmac import compare_digest
+from hmac import compare_digest, digest
+from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import ipaddress
 import json
@@ -12,6 +12,7 @@ import logging
 import mimetypes
 import os
 from pathlib import Path
+from secrets import token_urlsafe
 import shutil
 import sqlite3
 import ssl
@@ -33,6 +34,10 @@ else:
 
 LOGGER = logging.getLogger(__name__)
 MAX_BODY = 128 * 1024
+WEB_COOKIE = 'albion_session'
+REMEMBER_SECONDS = 30 * 24 * 60 * 60
+SESSION_SECONDS = 12 * 60 * 60
+LOGIN_PAGE = Path(__file__).with_name('login.html')
 ALERT_DELIVERY_ROUTES = {
     ('GET', '/v1/price-alerts/pending'),
     ('POST', '/v1/price-alerts/delivered'),
@@ -143,11 +148,82 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError('Duplicate Origin', 'forbidden_origin', 403)
         return origin_headers[0] if origin_headers else None
 
+    def session_signature(self, payload):
+        origin = self.serving_origin()
+        return digest(self.app.config.token.encode(), f'albion-web-v1\n{origin}\n{payload}'.encode(),
+                      'sha256').hex()
+
     def web_authorized(self):
-        headers = self.headers.get_all('Authorization', [])
         token = self.app.config.token
-        return bool(token and len(headers) == 1 and compare_digest(
-            headers[0].encode(), b'Basic ' + b64encode(f'albion:{token}'.encode())))
+        if not token or not self.app.config.private_web:
+            return False
+        try:
+            session = SimpleCookie(self.headers.get('Cookie', '')).get(WEB_COOKIE)
+            if not session or len(session.value) > 150:
+                return False
+            expiry, nonce, signature = session.value.split('.')
+            return (expiry.isascii() and expiry.isdecimal() and signature.isascii()
+                    and self.app.clock().timestamp() < int(expiry)
+                    and compare_digest(signature, self.session_signature(f'{expiry}.{nonce}')))
+        except (CookieError, ValueError):
+            return False
+
+    def serving_origin(self):
+        return f'{self.app.config.scheme}://{self.headers["Host"].lower()}'
+
+    def login_page(self, status=200, error=''):
+        body = LOGIN_PAGE.read_text(encoding='utf-8').replace('<!-- login-error -->', error).encode()
+        self.send_response(status)
+        self.common_headers(referrer='same-origin')
+        self.send_header('Cache-Control', 'no-store')
+        self.send_header('Content-Security-Policy',
+                         "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'")
+        self.send_header('Content-Type', 'text/html; charset=utf-8')
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        if self.command != 'HEAD':
+            self.wfile.write(body)
+
+    def redirect(self, path, cookie=None):
+        self.send_response(303)
+        self.common_headers()
+        self.send_header('Cache-Control', 'no-store')
+        self.send_header('Location', path)
+        if cookie:
+            self.send_header('Set-Cookie', cookie)
+        self.send_header('Content-Length', '0')
+        self.end_headers()
+
+    def login(self, method):
+        if method in ('GET', 'HEAD'):
+            if self.web_authorized():
+                self.redirect('/')
+            else:
+                self.login_page()
+            return
+        if method != 'POST':
+            raise ApiError('Method not supported', 'method_not_allowed', 405)
+        if self.request_origin() != self.serving_origin():
+            raise ApiError('Login must come from this site', 'forbidden_origin', 403)
+        if self.headers.get_content_type() != 'application/x-www-form-urlencoded':
+            raise ApiError('Expected a login form', 'unsupported_media_type', 415)
+        try:
+            fields = parse_qs(self.read_body(4096).decode(), keep_blank_values=True, max_num_fields=3)
+        except ValueError:
+            raise ApiError('Invalid login form') from None
+        if (fields.get('username') != ['albion'] or len(fields.get('password', [])) != 1 or
+                not compare_digest(fields['password'][0].encode(), self.app.config.token.encode())):
+            self.login_page(401, '<p class="error" role="alert">Проверьте логин и пароль.</p>')
+            return
+        remember = fields.get('remember') == ['yes']
+        duration = REMEMBER_SECONDS if remember else SESSION_SECONDS
+        payload = f'{int(self.app.clock().timestamp()) + duration}.{token_urlsafe(24)}'
+        cookie = f'{WEB_COOKIE}={payload}.{self.session_signature(payload)}; Path=/; HttpOnly; SameSite=Lax'
+        if remember:
+            cookie += f'; Max-Age={duration}'
+        if self.app.config.scheme == 'https':
+            cookie += '; Secure'
+        self.redirect('/', cookie)
 
     def check_access(self, method, path):
         config = self.app.config
@@ -167,9 +243,12 @@ class Handler(BaseHTTPRequestHandler):
                 if ((method, path) in ALERT_DELIVERY_ROUTES and config.alert_delivery_token
                         and compare_digest(header, ('Bearer ' + config.alert_delivery_token).encode())):
                     return
-                if (config.private_web and self.web_authorized() and
-                        (method in ('GET', 'HEAD') or origin == f'{config.scheme}://{hosts[0].lower()}')):
-                    return
+            legacy_basic = len(headers) == 1 and headers[0].startswith('Basic ')
+            if ((not headers or legacy_basic) and self.web_authorized() and
+                    (method in ('GET', 'HEAD') or origin == self.serving_origin())):
+                return
+            if (not headers or legacy_basic) and config.private_web:
+                raise ApiError('Вход истёк. Обновите страницу, чтобы войти в Albion.', 'unauthorized', 401)
             raise ApiError('Bearer token required', 'unauthorized', 401)
 
     def handle_http(self, method):
@@ -182,6 +261,9 @@ class Handler(BaseHTTPRequestHandler):
                 raise ApiError('Use an origin-form request URL')
             path = parsed.path
             self.check_access(method, path)
+            if path == '/login' and self.app.config.private_web:
+                self.login(method)
+                return
             if method == 'OPTIONS' and path.startswith('/v1/'):
                 self.send_response(204)
                 self.common_headers()
@@ -225,13 +307,7 @@ class Handler(BaseHTTPRequestHandler):
     def read_json(self):
         if self.headers.get_content_type() != 'application/json':
             raise ApiError('Content-Type must be application/json', 'unsupported_media_type', 415)
-        lengths = self.headers.get_all('Content-Length', [])
-        if (self.headers.get('Transfer-Encoding') or len(lengths) != 1 or
-            not lengths[0].isascii() or not lengths[0].isdecimal() or len(lengths[0]) > 9):
-            raise ApiError('A single Content-Length is required')
-        length = int(lengths[0])
-        if not 0 < length <= MAX_BODY:
-            raise ApiError('Invalid JSON body size', 'body_too_large', 413)
+        raw = self.read_body(MAX_BODY)
 
         def reject_constant(value):
             raise ApiError(f'Invalid JSON number: {value}')
@@ -242,13 +318,23 @@ class Handler(BaseHTTPRequestHandler):
                 raise ApiError('Duplicate JSON property')
             return data
 
-        raw = self.rfile.read(length)
-        self.body_read = True
         data = json.loads(raw.decode('utf-8'), parse_constant=reject_constant,
                           object_pairs_hook=unique_fields)
         if not isinstance(data, dict):
             raise ApiError('JSON body must be an object')
         return data
+
+    def read_body(self, limit):
+        lengths = self.headers.get_all('Content-Length', [])
+        if (self.headers.get('Transfer-Encoding') or len(lengths) != 1 or
+            not lengths[0].isascii() or not lengths[0].isdecimal() or len(lengths[0]) > 9):
+            raise ApiError('A single Content-Length is required')
+        length = int(lengths[0])
+        if not 0 < length <= limit:
+            raise ApiError('Invalid request body size', 'body_too_large', 413)
+        raw = self.rfile.read(length)
+        self.body_read = True
+        return raw
 
     def discard_rejected_body(self):
         # Unread POST data can reset the connection on Windows before the rejection reaches the client.
@@ -267,16 +353,16 @@ class Handler(BaseHTTPRequestHandler):
             finally:
                 self.connection.settimeout(timeout)
 
-    def common_headers(self):
+    def common_headers(self, referrer='no-referrer'):
         self.send_header('X-Content-Type-Options', 'nosniff')
-        self.send_header('Referrer-Policy', 'no-referrer')
+        self.send_header('Referrer-Policy', referrer)
         self.send_header('X-Frame-Options', 'DENY')
         self.send_header('Vary', 'Origin')
         origin = self.headers.get('Origin')
         if origin in self.app.config.origins:
             self.send_header('Access-Control-Allow-Origin', origin)
 
-    def respond(self, status, data, challenge='Bearer'):
+    def respond(self, status, data):
         encoded = json.dumps(data, ensure_ascii=False, allow_nan=False).encode()
         self.send_response(status)
         self.common_headers()
@@ -284,7 +370,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Content-Type', 'application/json; charset=utf-8')
         self.send_header('Content-Length', str(len(encoded)))
         if status == 401:
-            self.send_header('WWW-Authenticate', challenge)
+            self.send_header('WWW-Authenticate', 'Bearer')
         self.end_headers()
         if self.command != 'HEAD':
             self.wfile.write(encoded)
@@ -300,8 +386,10 @@ class Handler(BaseHTTPRequestHandler):
         if not path.is_relative_to(root) or not path.is_file():
             return False
         if self.app.config.private_web and not self.web_authorized():
-            self.respond(401, {'error': {'code': 'unauthorized', 'message': 'Web sign-in required'}},
-                         challenge='Basic realm="Albion Market Assistant"')
+            if slug in ('', 'index.html'):
+                self.redirect('/login')
+            else:
+                self.respond(401, {'error': {'code': 'unauthorized', 'message': 'Web sign-in required'}})
             return True
         with path.open('rb') as source:
             self.send_response(200)
@@ -362,6 +450,8 @@ def main():
         parser.error('Nonloopback binding requires TLS or --allow-remote-http, ALBION_API_TOKEN and --allowed-host')
     if args.private_web and (not args.web_root or not token):
         parser.error('--private-web requires --web-root and ALBION_API_TOKEN')
+    if args.private_web and not LOGIN_PAGE.is_file():
+        parser.error('--private-web requires login.html next to api.py')
     if args.trusted_proxy and (not address.is_loopback or not token or not args.allowed_host or tls):
         parser.error('trusted proxy requires loopback HTTP, ALBION_API_TOKEN and --allowed-host')
     if args.web_root and not (args.web_root / 'index.html').is_file():

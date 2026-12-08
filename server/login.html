@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Вход · Albion Market Assistant</title>
+  <style>
+    :root {
+      color-scheme: light;
+      font: 16px/1.5 system-ui, sans-serif;
+      color: #332117;
+      background: #ecd0ae;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      min-height: 100svh;
+      display: grid;
+      place-items: center;
+      padding: clamp(14px, 5vw, 40px);
+    }
+    main {
+      width: min(100%, 420px);
+      overflow: hidden;
+      background: #f4dbc0;
+      border: 1px solid #9c6c49;
+      border-radius: 12px;
+      box-shadow: 0 16px 42px #38261e33;
+    }
+    header {
+      padding: 15px clamp(20px, 6vw, 30px);
+      background: #38261e;
+      border-bottom: 2px solid #d6a96c;
+      color: #ffebce;
+      font: 700 17px/1.3 Georgia, serif;
+      letter-spacing: .025em;
+    }
+    .content { padding: clamp(20px, 6vw, 30px); }
+    h1 { margin: 0 0 20px; font: 700 30px/1.2 Georgia, serif; }
+    form { display: grid; gap: 16px; }
+    .field { display: grid; gap: 5px; font-weight: 600; }
+    .field input {
+      width: 100%;
+      min-width: 0;
+      min-height: 46px;
+      border: 1px solid #9c6c49;
+      border-radius: 6px;
+      padding: 8px 11px;
+      background: #f7e5cc;
+      color: inherit;
+      font: inherit;
+      font-weight: 400;
+    }
+    :focus-visible { outline: 2px solid #752d32; outline-offset: 3px; }
+    .remember { display: flex; gap: 9px; align-items: center; min-height: 34px; }
+    .remember input { width: 18px; height: 18px; margin: 0; accent-color: #752d32; }
+    button {
+      min-height: 46px;
+      padding: 10px 18px;
+      border: 1px solid #632027;
+      border-radius: 6px;
+      background: #752d32;
+      color: #ffebce;
+      font: inherit;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    button:hover { background: #632027; }
+    .error {
+      margin: 0 0 16px;
+      padding: 8px 11px;
+      border-left: 3px solid #7c252c;
+      background: #f4c8b2;
+      color: #632027;
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <header>Albion Market Assistant</header>
+    <div class="content">
+      <h1>Вход</h1>
+      <!-- login-error -->
+      <form action="/login" method="post">
+        <label class="field" for="username">Логин
+          <input id="username" name="username" type="text" value="albion"
+                 autocomplete="username" autocapitalize="none" spellcheck="false" required>
+        </label>
+        <label class="field" for="password">Пароль
+          <input id="password" name="password" type="password" autocomplete="current-password" required>
+        </label>
+        <label class="remember" for="remember">
+          <input id="remember" name="remember" type="checkbox" value="yes" checked>
+          Запомнить на 30 дней
+        </label>
+        <button type="submit">Войти</button>
+      </form>
+    </div>
+  </main>
+</body>
+</html>
