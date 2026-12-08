@@ -21,6 +21,9 @@ else:
     from storage import CATALOG_VERSION, SCHEMA as EXTENSIONS, canonical_id, item_parts
 
 HOST = 'https://east.albion-online-data.com/api/v2/stats/'
+FREQUENT_REQUEST_TIMEOUT = 8
+MARKET_COLLECTION_SECONDS = 25 * 60
+FREQUENT_COLLECTION_SECONDS = 29 * 60
 CITIES = 'Bridgewatch,Martlock,Thetford,Lymhurst,Fort Sterling,Caerleon,Brecilien,Black Market'
 SCHEMA = '''
 CREATE TABLE IF NOT EXISTS catalog (item TEXT PRIMARY KEY, name_ru TEXT NOT NULL, recipe TEXT);
@@ -127,12 +130,12 @@ def merge_aliases(db, aliases):
         db.execute('DELETE FROM history_revisions WHERE item=?', (alias,))
 
 
-def fetch(path, params=None):
+def fetch(path, params=None, *, timeout=45):
     query = '?' + urlencode(params) if params else ''
     request = Request(HOST + path + query, headers={
         'Accept-Encoding': 'gzip', 'User-Agent': 'AlbionMarketAssistant/0.1',
     })
-    with urlopen(request, timeout=45) as response:
+    with urlopen(request, timeout=timeout) as response:
         raw = response.read()
         payload = gzip.decompress(raw) if response.headers.get('Content-Encoding') == 'gzip' else raw
         return json.loads(payload), len(raw)
@@ -309,10 +312,11 @@ def collect(db, runtime, limit, include_depth=True, intraday_batches=None, frequ
 
     def request(path, query=None):
         nonlocal requests, downloaded
-        for attempt in range(2):
+        attempts = 1 if frequent else 2
+        for attempt in range(attempts):
             requests += 1
             try:
-                data, size = fetch(path, query)
+                data, size = fetch(path, query, timeout=FREQUENT_REQUEST_TIMEOUT) if frequent else fetch(path, query)
             except HTTPError as error:
                 if error.code == 429:
                     deadline = retry_at(error.headers, datetime.now(UTC))
@@ -322,7 +326,7 @@ def collect(db, runtime, limit, include_depth=True, intraday_batches=None, frequ
                 error.close()
                 raise
             except OSError as error:
-                if attempt or not source_timeout(error):
+                if attempt + 1 == attempts or not source_timeout(error):
                     raise
                 time.sleep(2)
             else:
@@ -367,27 +371,24 @@ def collect(db, runtime, limit, include_depth=True, intraday_batches=None, frequ
     endpoints = ['prices'] if frequent else ['prices', 'history']
     if include_depth:
         endpoints.append('orderbook')
-    consecutive = dict.fromkeys(endpoints, 0)
     for offset in range(min(limit or len(batches), len(batches))):
         if status in ('source backoff', 'festivities HTTP 429'):
+            break
+        if frequent and time.monotonic() - started >= MARKET_COLLECTION_SECONDS:
+            status = 'partial: market time budget reached'
             break
         index = (cursor + offset) % len(batches)
         batch_complete = True
         try:
             for endpoint in endpoints:
-                if consecutive[endpoint] >= 3:
-                    batch_complete = False
-                    continue
                 try:
                     batch_request(index, endpoint)
                 except OSError as error:
                     if not frequent or not source_timeout(error):
                         raise
                     record_timeout(endpoint, index)
-                    consecutive[endpoint] += 1
                     batch_complete = False
                     continue
-                consecutive[endpoint] = 0
                 price_completed += endpoint == 'prices'
                 depth_completed += endpoint == 'orderbook'
             with db:
@@ -397,8 +398,6 @@ def collect(db, runtime, limit, include_depth=True, intraday_batches=None, frequ
                     record_history(index)
                     history_completed += 1
             completed += batch_complete
-            if all(streak >= 3 for streak in consecutive.values()):
-                break
         except (OSError, ValueError, KeyError, TypeError) as error:
             if isinstance(error, HTTPError):
                 status = f'HTTP {error.code}, retry after {error.headers.get("Retry-After", "next run")}'
@@ -412,28 +411,27 @@ def collect(db, runtime, limit, include_depth=True, intraday_batches=None, frequ
         saved_history = db.execute("SELECT value FROM collector_state WHERE key='cursor'").fetchone()
         history_cursor = int(saved_history[0]) % len(batches) if saved_history else 0
         budget = min((len(batches) + 11) // 12, limit or len(batches))
-        history_streak = 0
         for offset in range(budget):
+            if time.monotonic() - started >= FREQUENT_COLLECTION_SECONDS:
+                status = 'partial: history time budget reached'
+                break
             index = (history_cursor + offset) % len(batches)
             try:
                 batch_request(index, 'history')
                 with db:
                     record_history(index)
                 history_completed += 1
-                history_streak = 0
             except (OSError, ValueError, KeyError, TypeError) as error:
                 if source_timeout(error):
                     record_timeout('history', index)
                     with db:
                         db.execute("INSERT OR REPLACE INTO collector_state VALUES ('cursor', ?)", (str(index + 1),))
-                    history_streak += 1
-                    if history_streak < 3:
-                        continue
-                    break
+                    continue
                 status = f'history HTTP {error.code}' if isinstance(error, HTTPError) else f'history: {error}'
                 break
     intraday = (0, 0, 0, 'skipped')
-    if (frequent or completed) and status != 'source backoff' and '429' not in status:
+    if (frequent or completed) and status != 'source backoff' and '429' not in status and (
+            not frequent or time.monotonic() - started < FREQUENT_COLLECTION_SECONDS):
         intraday = collect_intraday(db, batches, now, min(intraday_batches, limit) if limit else intraday_batches,
                                    request, skip_timeout=frequent)
     intraday_requests, _, intraday_completed, intraday_status = intraday
