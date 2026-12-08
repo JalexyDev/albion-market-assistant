@@ -128,6 +128,28 @@ class ServerTest(unittest.TestCase):
             self.assertEqual(source.call_count, 5)
             self.assertEqual(db.execute("SELECT value FROM collector_state WHERE key='market_cursor'").fetchone()[0], '1')
 
+    def test_frequent_collection_keeps_prices_and_history_moving_when_depth_times_out(self):
+        with closing(sqlite3.connect(self.db_path)) as db, db:
+            db.executemany('INSERT INTO catalog VALUES (?,?,NULL)',
+                           ((f'TEST_{index:03}', '') for index in range(140)))
+            db.execute("INSERT INTO collector_state VALUES ('catalog_version',?)", (CATALOG_VERSION,))
+
+        def fetch(path, _):
+            if path.startswith('orderbook/'):
+                raise TimeoutError('read timed out')
+            return ({'ConfirmedAt': 'current'} if path == 'festivities' else [], 1)
+
+        with closing(sqlite3.connect(self.db_path)) as db, patch('collector.time.sleep'), \
+                patch('collector.fetch', side_effect=fetch) as source:
+            collect(db, self.path, 0, frequent=True)
+            paths = [call.args[0].split('/')[0] for call in source.call_args_list]
+            self.assertEqual(paths.count('prices'), 5)
+            self.assertEqual(paths.count('orderbook'), 6)
+            self.assertEqual(paths.count('history'), 2)
+            run = json.loads((self.path / 'metrics.jsonl').read_text().splitlines()[-1])
+            self.assertEqual((run['price_batches_completed'], run['history_batches_completed']), (5, 1))
+            self.assertEqual(run['endpoint_timeouts'], {'orderbook': 3})
+
     def test_depth_weighting_partial_fill_and_fallback(self):
         filled = self.send('trade', item=ITEM, buy_city='Bridgewatch', sell_city='Martlock', quantity=4,
                            premium=True)

@@ -11,7 +11,7 @@ import json
 from pathlib import Path
 import sqlite3
 import time
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode
 from urllib.request import Request, urlopen
 
@@ -212,7 +212,12 @@ def store_depth(db, data, ids, received):
         WHERE excluded.received>=depth_books.received''', rows)
 
 
-def collect_intraday(db, batches, now, budget, request=None):
+def source_timeout(error):
+    return isinstance(error, TimeoutError) or (
+        isinstance(error, URLError) and isinstance(error.reason, TimeoutError))
+
+
+def collect_intraday(db, batches, now, budget, request=None, *, skip_timeout=False):
     if not budget:
         return 0, 0, 0, 'skipped'
     saved = db.execute("SELECT value FROM collector_state WHERE key='intraday_cursor'").fetchone()
@@ -242,6 +247,10 @@ def collect_intraday(db, batches, now, budget, request=None):
             completed += 1
         except (OSError, ValueError, KeyError, TypeError) as error:
             status = f'HTTP {error.code}' if isinstance(error, HTTPError) else f'{type(error).__name__}: {error}'
+            if skip_timeout and source_timeout(error):
+                with db:
+                    db.execute("INSERT OR REPLACE INTO collector_state VALUES ('intraday_cursor',?)", (str(index + 1),))
+                continue
             break
     return requests, downloaded, completed, status
 
@@ -289,6 +298,8 @@ def collect(db, runtime, limit, include_depth=True, intraday_batches=None, frequ
     received = now.replace(tzinfo=None).isoformat(timespec='seconds')
     requests = downloaded = completed = 0
     history_completed = 0
+    price_completed = depth_completed = 0
+    timeouts = {}
     status = 'ok'
     if intraday_batches is None:
         intraday_batches = 1 if frequent else 12
@@ -302,10 +313,6 @@ def collect(db, runtime, limit, include_depth=True, intraday_batches=None, frequ
             requests += 1
             try:
                 data, size = fetch(path, query)
-            except TimeoutError:
-                if attempt:
-                    raise
-                time.sleep(2)
             except HTTPError as error:
                 if error.code == 429:
                     deadline = retry_at(error.headers, datetime.now(UTC))
@@ -314,6 +321,10 @@ def collect(db, runtime, limit, include_depth=True, intraday_batches=None, frequ
                                    (str(deadline),))
                 error.close()
                 raise
+            except OSError as error:
+                if attempt or not source_timeout(error):
+                    raise
+                time.sleep(2)
             else:
                 downloaded += size
                 return data, size
@@ -338,6 +349,11 @@ def collect(db, runtime, limit, include_depth=True, intraday_batches=None, frequ
         db.execute("INSERT OR REPLACE INTO collector_state VALUES ('cursor', ?)", (str(index + 1),))
         db.execute('INSERT OR REPLACE INTO batch_history VALUES (?, ?)', (batches[index][0], received))
 
+    def record_timeout(endpoint, index):
+        nonlocal status
+        timeouts[endpoint] = timeouts.get(endpoint, 0) + 1
+        status = f'partial: {endpoint} timed out at batch {index + 1}'
+
     try:
         if status == 'ok':
             data, _ = request('festivities')
@@ -348,36 +364,55 @@ def collect(db, runtime, limit, include_depth=True, intraday_batches=None, frequ
             status = f'festivities HTTP {error.code}'
     except (OSError, ValueError, KeyError, TypeError) as error:
         status = f'festivities {type(error).__name__}: {error}'
+    endpoints = ['prices'] if frequent else ['prices', 'history']
+    if include_depth:
+        endpoints.append('orderbook')
+    consecutive = dict.fromkeys(endpoints, 0)
     for offset in range(min(limit or len(batches), len(batches))):
         if status in ('source backoff', 'festivities HTTP 429'):
             break
         index = (cursor + offset) % len(batches)
+        batch_complete = True
         try:
-            endpoints = ['prices'] if frequent else ['prices', 'history']
-            if include_depth:
-                endpoints.append('orderbook')
             for endpoint in endpoints:
-                batch_request(index, endpoint)
+                if consecutive[endpoint] >= 3:
+                    batch_complete = False
+                    continue
+                try:
+                    batch_request(index, endpoint)
+                except OSError as error:
+                    if not frequent or not source_timeout(error):
+                        raise
+                    record_timeout(endpoint, index)
+                    consecutive[endpoint] += 1
+                    batch_complete = False
+                    continue
+                consecutive[endpoint] = 0
+                price_completed += endpoint == 'prices'
+                depth_completed += endpoint == 'orderbook'
             with db:
                 if frequent:
                     db.execute('INSERT OR REPLACE INTO collector_state VALUES (?, ?)', (cursor_key, str(index + 1)))
                 else:
                     record_history(index)
                     history_completed += 1
-            completed += 1
+            completed += batch_complete
+            if all(streak >= 3 for streak in consecutive.values()):
+                break
         except (OSError, ValueError, KeyError, TypeError) as error:
             if isinstance(error, HTTPError):
                 status = f'HTTP {error.code}, retry after {error.headers.get("Retry-After", "next run")}'
             else:
                 status = f'{type(error).__name__}: {error}'
             break
-    if completed:
+    if price_completed:
         with db:
             db.execute("INSERT OR REPLACE INTO collector_state VALUES ('last_market_collection', ?)", (received,))
-    if frequent and completed and '429' not in status:
+    if frequent and status != 'source backoff' and '429' not in status:
         saved_history = db.execute("SELECT value FROM collector_state WHERE key='cursor'").fetchone()
         history_cursor = int(saved_history[0]) % len(batches) if saved_history else 0
         budget = min((len(batches) + 11) // 12, limit or len(batches))
+        history_streak = 0
         for offset in range(budget):
             index = (history_cursor + offset) % len(batches)
             try:
@@ -385,13 +420,22 @@ def collect(db, runtime, limit, include_depth=True, intraday_batches=None, frequ
                 with db:
                     record_history(index)
                 history_completed += 1
+                history_streak = 0
             except (OSError, ValueError, KeyError, TypeError) as error:
+                if source_timeout(error):
+                    record_timeout('history', index)
+                    with db:
+                        db.execute("INSERT OR REPLACE INTO collector_state VALUES ('cursor', ?)", (str(index + 1),))
+                    history_streak += 1
+                    if history_streak < 3:
+                        continue
+                    break
                 status = f'history HTTP {error.code}' if isinstance(error, HTTPError) else f'history: {error}'
                 break
     intraday = (0, 0, 0, 'skipped')
-    if completed and '429' not in status:
+    if (frequent or completed) and status != 'source backoff' and '429' not in status:
         intraday = collect_intraday(db, batches, now, min(intraday_batches, limit) if limit else intraday_batches,
-                                   request)
+                                   request, skip_timeout=frequent)
     intraday_requests, _, intraday_completed, intraday_status = intraday
     with db:
         expire(db, now)
@@ -400,6 +444,8 @@ def collect(db, runtime, limit, include_depth=True, intraday_batches=None, frequ
                    cpu_seconds=round(time.process_time() - cpu_started, 2), peak_ram_bytes=peak_memory_bytes(),
                    db_bytes=(runtime / 'market.sqlite3').stat().st_size, downloaded_bytes=downloaded,
                    requests=requests, batches_completed=completed, total_batches=len(batches),
+                   price_batches_completed=price_completed, depth_batches_completed=depth_completed,
+                   endpoint_timeouts=timeouts,
                    history_batches_completed=history_completed, mode='frequent' if frequent else 'full',
                    intraday_batches_completed=intraday_completed, intraday_requests=intraday_requests,
                    intraday_status=intraday_status,
