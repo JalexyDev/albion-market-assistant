@@ -153,20 +153,38 @@ class Handler(BaseHTTPRequestHandler):
         return digest(self.app.config.token.encode(), f'albion-web-v1\n{origin}\n{payload}'.encode(),
                       'sha256').hex()
 
-    def web_authorized(self):
+    def web_session(self):
         token = self.app.config.token
         if not token or not self.app.config.private_web:
-            return False
+            return None
         try:
             session = SimpleCookie(self.headers.get('Cookie', '')).get(WEB_COOKIE)
             if not session or len(session.value) > 150:
-                return False
-            expiry, nonce, signature = session.value.split('.')
-            return (expiry.isascii() and expiry.isdecimal() and signature.isascii()
-                    and self.app.clock().timestamp() < int(expiry)
-                    and compare_digest(signature, self.session_signature(f'{expiry}.{nonce}')))
+                return None
+            payload, signature = session.value.rsplit('.', 1)
+            expiry, nonce = payload.split('.')
+            now = self.app.clock().timestamp()
+            if (not expiry.isascii() or not expiry.isdecimal() or not signature.isascii()
+                    or int(expiry) <= now or not compare_digest(signature, self.session_signature(payload))):
+                return None
+            if nonce.startswith(('r:', 's:')):
+                return nonce.startswith('r:')
+            # Older cookies did not record the checkbox choice. Upgrade only
+            # sessions that could not have been issued without "remember me".
+            return int(expiry) - now > SESSION_SECONDS
         except (CookieError, ValueError):
-            return False
+            return None
+
+    def web_cookie(self, remember):
+        duration = REMEMBER_SECONDS if remember else SESSION_SECONDS
+        mode = 'r' if remember else 's'
+        payload = f'{int(self.app.clock().timestamp()) + duration}.{mode}:{token_urlsafe(24)}'
+        cookie = f'{WEB_COOKIE}={payload}.{self.session_signature(payload)}; Path=/; HttpOnly; SameSite=Lax'
+        if remember:
+            cookie += f'; Max-Age={duration}'
+        if self.app.config.scheme == 'https':
+            cookie += '; Secure'
+        return cookie
 
     def serving_origin(self):
         return f'{self.app.config.scheme}://{self.headers["Host"].lower()}'
@@ -196,7 +214,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def login(self, method):
         if method in ('GET', 'HEAD'):
-            if self.web_authorized():
+            if self.web_session() is not None:
                 self.redirect('/')
             else:
                 self.login_page()
@@ -216,14 +234,7 @@ class Handler(BaseHTTPRequestHandler):
             self.login_page(401, '<p class="error" role="alert">Проверьте логин и пароль.</p>')
             return
         remember = fields.get('remember') == ['yes']
-        duration = REMEMBER_SECONDS if remember else SESSION_SECONDS
-        payload = f'{int(self.app.clock().timestamp()) + duration}.{token_urlsafe(24)}'
-        cookie = f'{WEB_COOKIE}={payload}.{self.session_signature(payload)}; Path=/; HttpOnly; SameSite=Lax'
-        if remember:
-            cookie += f'; Max-Age={duration}'
-        if self.app.config.scheme == 'https':
-            cookie += '; Secure'
-        self.redirect('/', cookie)
+        self.redirect('/', self.web_cookie(remember))
 
     def check_access(self, method, path):
         config = self.app.config
@@ -244,15 +255,19 @@ class Handler(BaseHTTPRequestHandler):
                         and compare_digest(header, ('Bearer ' + config.alert_delivery_token).encode())):
                     return
             legacy_basic = len(headers) == 1 and headers[0].startswith('Basic ')
-            if ((not headers or legacy_basic) and self.web_authorized() and
+            if ((not headers or legacy_basic) and
                     (method in ('GET', 'HEAD') or origin == self.serving_origin())):
-                return
+                session = self.web_session()
+                if session is not None:
+                    self.renew_web_session = session and method != 'HEAD'
+                    return
             if (not headers or legacy_basic) and config.private_web:
                 raise ApiError('Вход истёк. Обновите страницу, чтобы войти в Albion.', 'unauthorized', 401)
             raise ApiError('Bearer token required', 'unauthorized', 401)
 
     def handle_http(self, method):
         self.body_read = False
+        self.renew_web_session = False
         try:
             if len(self.path) > 4096:
                 raise ApiError('Request URL too long', 'uri_too_long', 414)
@@ -371,6 +386,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Content-Length', str(len(encoded)))
         if status == 401:
             self.send_header('WWW-Authenticate', 'Bearer')
+        if status == 200 and self.renew_web_session:
+            self.send_header('Set-Cookie', self.web_cookie(True))
         self.end_headers()
         if self.command != 'HEAD':
             self.wfile.write(encoded)
@@ -385,8 +402,10 @@ class Handler(BaseHTTPRequestHandler):
         path = (root / (slug or 'index.html')).resolve()
         if not path.is_relative_to(root) or not path.is_file():
             return False
-        if self.app.config.private_web and not self.web_authorized():
-            if slug in ('', 'index.html'):
+        session = self.web_session()
+        entry_page = slug in ('', 'index.html')
+        if self.app.config.private_web and session is None:
+            if entry_page:
                 self.redirect('/login')
             else:
                 self.respond(401, {'error': {'code': 'unauthorized', 'message': 'Web sign-in required'}})
@@ -397,6 +416,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header('Content-Type', mimetypes.guess_type(path)[0] or 'application/octet-stream')
             self.send_header('Content-Length', str(os.fstat(source.fileno()).st_size))
             self.send_header('Cache-Control', 'private, no-cache' if self.app.config.private_web else 'no-cache')
+            if session and entry_page and method == 'GET':
+                self.send_header('Set-Cookie', self.web_cookie(True))
             self.end_headers()
             if method == 'GET':
                 shutil.copyfileobj(source, self.wfile)

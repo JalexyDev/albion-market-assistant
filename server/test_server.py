@@ -579,8 +579,25 @@ class ServerTest(unittest.TestCase):
                 self.assertEqual(request('POST', '/v1/portfolio', {**headers,'Origin':'https://untrusted.test'}, '{}')[0], 403)
                 self.assertEqual(request('POST', '/v1/portfolio', headers, '{}')[0], 415)
                 self.assertEqual(request('POST', '/v1/portfolio', {**headers,'Content-Type':'application/json'}, '{"item":NaN}')[0], 400)
+                _, response_headers, _ = raw_request('POST', '/login', form,
+                                                      urlencode(dict(username='albion', password=TOKEN)))
+                temporary = {'Cookie': response_headers['Set-Cookie'].split(';')[0]}
+                self.assertNotIn('Max-Age', response_headers['Set-Cookie'])
+                self.assertNotIn('Set-Cookie', raw_request('GET', '/', temporary)[1])
+                self.app.clock = lambda: NOW + timedelta(days=20)
+                status, response_headers, _ = raw_request('GET', '/', owner)
+                self.assertEqual(status, 200)
+                self.assertIn('Max-Age=2592000', response_headers['Set-Cookie'])
+                renewed = {'Cookie': response_headers['Set-Cookie'].split(';')[0]}
+                self.assertNotEqual(renewed, owner)
+                self.assertNotIn('Set-Cookie', raw_request('GET', '/v1/price-alerts/pending', agent)[1])
                 self.app.clock = lambda: NOW + timedelta(days=31)
                 self.assertEqual(request('GET', '/v1/status', owner)[0], 401)
+                status, response_headers, _ = raw_request('GET', '/v1/status', renewed)
+                self.assertEqual(status, 200)
+                self.assertIn('Max-Age=2592000', response_headers['Set-Cookie'])
+                self.app.clock = lambda: NOW + timedelta(days=50)
+                self.assertEqual(request('GET', '/v1/status', renewed)[0], 401)
             finally:
                 server.shutdown()
                 thread.join()
