@@ -66,7 +66,13 @@ class CategoryExclusions extends StatelessWidget {
   final ValueChanged<Set<String>> onChanged;
 
   @override
-  Widget build(BuildContext context) => OutlinedButton.icon(
+  Widget build(BuildContext context) => OutlinedButton(
+        style: OutlinedButton.styleFrom(
+          minimumSize: const Size(0, formControlHeight),
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          visualDensity: VisualDensity.standard,
+        ),
         onPressed: categories.isEmpty
             ? null
             : () async {
@@ -113,10 +119,10 @@ class CategoryExclusions extends StatelessWidget {
                 );
                 if (result != null && context.mounted) onChanged(result);
               },
-        icon: const Icon(Icons.filter_alt_off_outlined),
-        label: Text(excluded.isEmpty
-            ? 'Скрыть категории'
-            : 'Скрыто категорий: ${excluded.length}'),
+        child: Text(
+          excluded.isEmpty ? 'Скрыть категории' : 'Скрыто: ${excluded.length}',
+          textAlign: TextAlign.center,
+        ),
       );
 }
 
@@ -262,9 +268,10 @@ class CatalogScreenState extends State<CatalogScreen> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 searchFilters(),
-                const SizedBox(height: 14),
+                const SizedBox(height: 12),
                 Fields(
                   minimum: 130,
+                  crossAxisAlignment: WrapCrossAlignment.end,
                   children: [
                     Select(
                       label: 'Категория',
@@ -410,16 +417,24 @@ class CatalogScreenState extends State<CatalogScreen> {
       ),
     ];
     return LayoutBuilder(builder: (context, constraints) {
-      final filters = Row(spacing: 10, children: [
-        for (final field in variants) Expanded(child: field),
-      ]);
+      final filters = Row(
+        spacing: 10,
+        crossAxisAlignment: CrossAxisAlignment.end,
+        children: [
+          for (final field in variants) Expanded(child: field),
+        ],
+      );
       if (constraints.maxWidth < 460) {
-        return Column(spacing: 10, children: [name, filters]);
+        return Column(spacing: 12, children: [name, filters]);
       }
-      return Row(spacing: 10, children: [
-        Expanded(child: name),
-        SizedBox(width: 245, child: filters),
-      ]);
+      return Row(
+        spacing: 10,
+        crossAxisAlignment: CrossAxisAlignment.end,
+        children: [
+          Expanded(child: name),
+          SizedBox(width: 245, child: filters),
+        ],
+      );
     });
   }
 

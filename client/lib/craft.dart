@@ -208,6 +208,7 @@ class _CraftScreenState extends State<CraftScreen> {
                 const SizedBox(height: 16),
                 Fields(
                   minimum: 155,
+                  crossAxisAlignment: WrapCrossAlignment.end,
                   children: [
                     Select(
                       label: 'Город крафта',

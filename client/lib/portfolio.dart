@@ -114,6 +114,7 @@ class _PortfolioScreenState extends State<PortfolioScreen> {
                     ),
                     children: [
                       Fields(
+                        crossAxisAlignment: WrapCrossAlignment.end,
                         children: [
                           Select(
                             label: 'Цель чистой доходности',

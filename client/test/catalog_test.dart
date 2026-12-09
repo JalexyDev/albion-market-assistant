@@ -9,6 +9,47 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 
 void main() {
+  testWidgets('category exclusion aligns with adjacent catalog controls',
+      (tester) async {
+    tester.view.physicalSize = const Size(520, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final api = MarketApi(
+      parseEndpoint('http://127.0.0.1:8766'),
+      client: MockClient((_) async => response({
+            'categories': ['artefacts'],
+            'items': [],
+            'total': 0,
+          })),
+    );
+    addTearDown(api.close);
+    await tester.pumpWidget(MaterialApp(
+      theme: marketTheme(),
+      home: Scaffold(body: CatalogScreen(api: api)),
+    ));
+    await tester.pumpAndSettle();
+    Rect dropdown(String label) => tester.getRect(find.descendant(
+          of: find.widgetWithText(FieldLabel, label),
+          matching: find.byType(InputDecorator),
+        ));
+    final button = find.widgetWithText(OutlinedButton, 'Скрыть категории');
+    final category = dropdown('Категория');
+    final enchantment = dropdown('Зачарование');
+    final action = tester.getRect(button);
+    expect(action.bottom, closeTo(enchantment.bottom, 0.01));
+    expect(action.height, closeTo(enchantment.height, 0.01));
+    expect(action.width, closeTo(enchantment.width, 0.01));
+    expect(category.bottom, closeTo(enchantment.bottom, 0.01));
+    expect(action.left - enchantment.right, closeTo(10, 0.01));
+    tester.view.physicalSize = const Size(360, 844);
+    await tester.pumpAndSettle();
+    expect(tester.getRect(button).top,
+        greaterThan(dropdown('Зачарование').bottom));
+    expect(tester.getRect(button).right, lessThanOrEqualTo(360));
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('item picker filters, clears and restores all three choices',
       (tester) async {
     tester.view.physicalSize = const Size(390, 844);
@@ -67,6 +108,16 @@ void main() {
     expect(queries.last.containsKey('tier'), isFalse);
     expect(queries.last, containsPair('quality', '4'));
     expect(queries.last, containsPair('enchantment', '2'));
+    tester.view.physicalSize = const Size(900, 844);
+    await tester.pumpAndSettle();
+    final search = tester.getRect(find.byType(TextField));
+    final tier = tester.getRect(find.descendant(
+      of: find.widgetWithText(FieldLabel, 'Тир'),
+      matching: find.byType(InputDecorator),
+    ));
+    expect(tier.left - search.right, closeTo(8, 0.01));
+    expect(tier.bottom, closeTo(search.bottom, 0.01));
+    expect(tier.height, closeTo(search.height, 0.01));
     expect(tester.takeException(), isNull);
   });
 

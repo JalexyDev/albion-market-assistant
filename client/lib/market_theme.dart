@@ -17,6 +17,7 @@ const leather = Color(0xff38261e);
 const brass = Color(0xffd6a96c);
 const cream = Color(0xffffebce);
 const _overlayShadow = Color(0x6638261e);
+const formControlHeight = 48.0;
 
 const controlShape = RoundedRectangleBorder(
   borderRadius: BorderRadius.all(Radius.circular(6)),
@@ -151,7 +152,8 @@ ThemeData marketTheme() {
         borderRadius: BorderRadius.all(Radius.circular(6)),
         borderSide: BorderSide(color: burgundy, width: 2),
       ),
-      contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 13),
+      contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+      constraints: BoxConstraints(minHeight: formControlHeight),
     ),
     dialogTheme: const DialogThemeData(
       backgroundColor: panel,

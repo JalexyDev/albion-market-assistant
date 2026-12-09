@@ -588,6 +588,7 @@ class _WatchDetailsState extends State<_WatchDetails> {
               const SizedBox(height: 12),
               Fields(
                 minimum: 180,
+                crossAxisAlignment: WrapCrossAlignment.end,
                 children: [
                   Select<String>(
                     label: 'Город крафта',

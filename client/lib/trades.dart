@@ -213,6 +213,7 @@ class _TradesScreenState extends State<TradesScreen> {
                 const SizedBox(height: 16),
                 Fields(
                   minimum: 160,
+                  crossAxisAlignment: WrapCrossAlignment.end,
                   children: [
                     Select(
                       label: 'Рынок закупки',

@@ -179,6 +179,7 @@ class _RankingsScreenState extends State<RankingsScreen> {
                 ),
                 const SizedBox(height: 12),
                 Fields(
+                  crossAxisAlignment: WrapCrossAlignment.end,
                   children: [
                     if (opportunities) ...[
                       Select(

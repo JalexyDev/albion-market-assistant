@@ -177,9 +177,15 @@ class Surface extends StatelessWidget {
 }
 
 class Fields extends StatelessWidget {
-  const Fields({super.key, required this.children, this.minimum = 145});
+  const Fields({
+    super.key,
+    required this.children,
+    this.minimum = 145,
+    this.crossAxisAlignment = WrapCrossAlignment.center,
+  });
   final List<Widget> children;
   final double minimum;
+  final WrapCrossAlignment crossAxisAlignment;
 
   @override
   Widget build(BuildContext context) => LayoutBuilder(
@@ -192,7 +198,7 @@ class Fields extends StatelessWidget {
           return Wrap(
             spacing: 10,
             runSpacing: 12,
-            crossAxisAlignment: WrapCrossAlignment.center,
+            crossAxisAlignment: crossAxisAlignment,
             children: [
               for (final child in children)
                 SizedBox(width: width, child: child),
@@ -243,7 +249,10 @@ class Select<T> extends StatelessWidget {
   Widget build(BuildContext context) => FieldLabel(
         label,
         child: InputDecorator(
-          decoration: InputDecoration(enabled: onChanged != null),
+          decoration: InputDecoration(
+            enabled: onChanged != null,
+            isDense: true,
+          ),
           child: DropdownButtonHideUnderline(
             child: DropdownButton<T>(
               elevation: 3,
@@ -718,19 +727,27 @@ class _ItemPickerState extends State<ItemPicker> {
     ];
     return LayoutBuilder(builder: (_, constraints) {
       if (constraints.maxWidth >= 560) {
-        return Row(spacing: 8, children: [
-          Expanded(child: field),
-          SizedBox(width: 76, child: controls[0]),
-          SizedBox(width: 116, child: controls[1]),
-          SizedBox(width: 122, child: controls[2]),
-        ]);
+        return Row(
+          spacing: 8,
+          crossAxisAlignment: CrossAxisAlignment.end,
+          children: [
+            Expanded(child: field),
+            SizedBox(width: 76, child: controls[0]),
+            SizedBox(width: 116, child: controls[1]),
+            SizedBox(width: 122, child: controls[2]),
+          ],
+        );
       }
       return Column(
         spacing: 8,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           field,
-          Fields(minimum: 96, children: controls),
+          Fields(
+            minimum: 96,
+            crossAxisAlignment: WrapCrossAlignment.end,
+            children: controls,
+          ),
         ],
       );
     });
