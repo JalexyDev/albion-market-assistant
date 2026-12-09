@@ -93,11 +93,36 @@ def quality(data):
     return integer(data, 'quality', 1, 1, 5)
 
 
-def category_tags(item, category):
-    tags = {category}
-    if re.match(r'^T[1-8]_(?:ROCK|STONEBLOCK)(?:_|@|$)', item):
-        tags.add('stone')
-    return tags
+GATHERING_TOOLS = {'picks', 'hammer', 'axes', 'sickle', 'knifes', 'fishingrods', 'toolkit'}
+FILTER_SUBCATEGORIES = {
+    'artefacts/fragments', 'artefacts/fragments/relics', 'artefacts/fragments/runes',
+    'artefacts/fragments/souls', 'other/luxurygoods', 'other/maps',
+    'other/maps/randomdungeons_fragments',
+}
+
+
+def load_shop_categories(path):
+    if not path.is_file():
+        return {}
+    data = json.loads(path.read_text(encoding='utf-8-sig'))['items']
+    result = {}
+    for group in data.values():
+        for item in group if isinstance(group, list) else [group]:
+            if not isinstance(item, dict) or not item.get('@shopcategory') or '@uniquename' not in item:
+                continue
+            root = item['@shopcategory']
+            branch = item.get('@shopsubcategory1')
+            leaf = item.get('@shopsubcategory2')
+            tags = {root}
+            if branch:
+                parent = f'{root}/{branch}'
+                tags.add(parent)
+                if leaf:
+                    tags.add(f'{parent}/{leaf}')
+            if root == 'gathering' and leaf in GATHERING_TOOLS:
+                tags.add('tools')
+            result[item['@uniquename']] = frozenset(tags)
+    return result
 
 
 def category_filter(data):
@@ -106,11 +131,6 @@ def category_filter(data):
     if not isinstance(raw, str) or len(raw) > 1000:
         raise ApiError('exclude_categories must be a comma-separated string')
     return include, set(filter(None, (value.strip() for value in raw.split(','))))
-
-
-def category_matches(item, category, included, excluded):
-    tags = category_tags(item, category)
-    return (included is None or included in tags) and not (excluded & tags)
 
 
 def utc(value):
@@ -259,9 +279,10 @@ def market_connection(path):
 
 
 class Market:
-    def __init__(self, db, now):
+    def __init__(self, db, now, shop_categories=None):
         self.db = db
         self.now = now
+        self.shop_categories = shop_categories or {}
         self.tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         self.cutoff = sql_time(three_months_ago(now))
 
@@ -298,9 +319,22 @@ class Market:
 
     def categories(self):
         if 'catalog_meta' not in self.tables:
-            return ['craft', 'material', 'stone']
-        categories = {row[0] for row in self.db.execute('SELECT DISTINCT category FROM catalog_meta')}
-        return sorted(categories | {'stone'})
+            return ['craft', 'material']
+        categories = set()
+        for item, category in self.db.execute('SELECT item,category FROM catalog_meta'):
+            tags = self.category_tags(item, category)
+            categories.update(tag for tag in tags if '/' not in tag or tag in FILTER_SUBCATEGORIES)
+        return sorted(categories)
+
+    def category_tags(self, item, category):
+        return (self.shop_categories.get(item) or self.shop_categories.get(item.split('@', 1)[0])
+                or {category})
+
+    def category_matches(self, item, category, included, excluded):
+        if included is None and not excluded:
+            return True
+        tags = self.category_tags(item, category)
+        return (included is None or included in tags) and not (excluded & tags)
 
     def category_scope(self, data):
         included, excluded = category_filter(data)
@@ -309,8 +343,8 @@ class Market:
         query = ('SELECT c.item,c.recipe,m.category FROM catalog c LEFT JOIN catalog_meta m USING(item)'
                  if 'catalog_meta' in self.tables else 'SELECT item,recipe,NULL category FROM catalog')
         return {row['item'] for row in self.db.execute(query)
-                if category_matches(row['item'], row['category'] or ('craft' if row['recipe'] else 'material'),
-                                    included, excluded)}
+                if self.category_matches(row['item'], row['category'] or ('craft' if row['recipe'] else 'material'),
+                                         included, excluded)}
 
     def catalog(self, data):
         q = data.get('q', '')
@@ -345,7 +379,7 @@ class Market:
                 continue
             item_tier, item_enchantment = item_parts(item)
             item_category = row['category'] or ('craft' if recipe else 'material')
-            if not category_matches(item, item_category, included, excluded):
+            if not self.category_matches(item, item_category, included, excluded):
                 continue
             if grouped:
                 family = re.sub(r'^T[1-8]_', '', item)

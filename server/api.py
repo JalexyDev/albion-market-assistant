@@ -22,13 +22,13 @@ from urllib.parse import parse_qs, unquote, urlsplit
 if __package__:
     from .crafting import bonuses, craft, craft_rankings
     from .forecast import forecast
-    from .market import ApiError, Market, market_connection
+    from .market import ApiError, Market, load_shop_categories, market_connection
     from .portfolio import Portfolio
     from .price_alerts import PriceAlerts
 else:
     from crafting import bonuses, craft, craft_rankings
     from forecast import forecast
-    from market import ApiError, Market, market_connection
+    from market import ApiError, Market, load_shop_categories, market_connection
     from portfolio import Portfolio
     from price_alerts import PriceAlerts
 
@@ -67,6 +67,7 @@ class Application:
         self.market_path = config.runtime / 'market.sqlite3'
         if not self.market_path.is_file():
             raise ValueError('market.sqlite3 was not found in the runtime directory')
+        self.shop_categories = load_shop_categories(config.runtime / 'items.json')
         self.portfolio = Portfolio(config.runtime / 'portfolio.sqlite3')
         self.price_alerts = PriceAlerts(self.portfolio)
         self.get_routes = {
@@ -112,7 +113,7 @@ class Application:
                 raise ApiError('Method not supported by this endpoint', 'method_not_allowed', 405)
             raise ApiError('Route not found', 'not_found', 404)
         with closing(market_connection(self.market_path)) as db:
-            return handler(Market(db, self.clock()), data)
+            return handler(Market(db, self.clock(), self.shop_categories), data)
 
 
 class Handler(BaseHTTPRequestHandler):

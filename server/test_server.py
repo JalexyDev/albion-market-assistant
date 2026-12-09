@@ -121,10 +121,9 @@ class ServerTest(unittest.TestCase):
                 (item, 'Bridgewatch', grade, stamp(-1), volume, stamp(0))
                 for item, grade, volume in [(ITEM, 5, 900), (enchanted, 5, 800),
                                             (rock, 1, 9000), (artefact, 1, 8000)]])
-        self.assertIn('stone', self.get('status')['categories'])
-        self.assertEqual(self.get('catalog', category='stone')['total'], 1)
-        self.assertEqual(self.get('catalog', category='crafting', exclude_categories='stone')['total'], 0)
-        results = self.get('rankings', sort='volume', quality=0, exclude_categories='stone,artefacts',
+        self.assertNotIn('stone', self.get('status')['categories'])
+        self.assertEqual(self.get('catalog', category='crafting')['total'], 1)
+        results = self.get('rankings', sort='volume', quality=0, exclude_categories='crafting,artefacts',
                            limit=2, **{'from': stamp(-2), 'to': stamp(0)})['items']
         self.assertEqual([(row['item'], row['tier'], row['enchantment']) for row in results],
                          [(ITEM, 4, 0), (enchanted, 4, 1)])
@@ -132,6 +131,35 @@ class ServerTest(unittest.TestCase):
                          [(1, 200), (5, 900)])
         self.assertTrue(self.get('opportunities', category='armors')['items'])
         self.assertEqual(self.get('opportunities', category='armors', exclude_categories='armors')['items'], [])
+
+    def test_game_categories_expose_tools_and_loot_without_hiding_gathered_stone(self):
+        items = [
+            ('T4_2H_TOOL_PICK', 'Кирка', 'gathering', 'ore', 'picks'),
+            ('T4_HEAD_GATHERER_ORE', 'Шапка шахтёра', 'gathering', 'ore', 'gathering_head'),
+            ('T4_ROCK', 'Камень', 'crafting', 'resources', 'rock'),
+            ('T4_STONEBLOCK', 'Блок', 'crafting', 'refinedresources', 'stoneblock'),
+            ('T4_RUNE', 'Руна', 'artefacts', 'fragments', 'runes'),
+            ('T6_SHARD_RANDOM_DUNGEON_ELITE_DRAGON_TOKEN', 'Фрагмент путевого камня',
+             'other', 'maps', 'randomdungeons_fragments'),
+        ]
+        source = [{'@uniquename': item, '@shopcategory': root, '@shopsubcategory1': branch,
+                   '@shopsubcategory2': leaf} for item, _, root, branch, leaf in items]
+        (self.path / 'items.json').write_text(json.dumps({'items': {'equipmentitem': source}}), encoding='utf-8')
+        with closing(sqlite3.connect(self.db_path)) as db, db:
+            db.executemany('INSERT INTO catalog VALUES (?,?,NULL)', [(item, name) for item, name, *_ in items])
+            db.executemany('INSERT INTO catalog_meta VALUES (?,4,0,?)', [(item, root) for item, _, root, *_ in items])
+        self.app = Application(self.app.config, clock=lambda: NOW)
+        categories = self.get('status')['categories']
+        self.assertIn('tools', categories)
+        self.assertIn('other/maps/randomdungeons_fragments', categories)
+        self.assertNotIn('stone', categories)
+        tools = self.get('catalog', category='tools')['items']
+        self.assertEqual([row['item'] for row in tools], ['T4_2H_TOOL_PICK'])
+        gathering = self.get('catalog', category='gathering', exclude_categories='tools')['items']
+        self.assertEqual([row['item'] for row in gathering], ['T4_HEAD_GATHERER_ORE'])
+        filtered = self.get('catalog', exclude_categories='other/maps/randomdungeons_fragments,artefacts/fragments')
+        self.assertTrue({'T4_ROCK', 'T4_STONEBLOCK'} <= {row['item'] for row in filtered['items']})
+        self.assertTrue({items[4][0], items[5][0]}.isdisjoint(row['item'] for row in filtered['items']))
 
     def test_watch_all_markets_and_qualities_expands_without_duplicates(self):
         payload = dict(item=ITEM, city='*', quality=0, quantity=1)

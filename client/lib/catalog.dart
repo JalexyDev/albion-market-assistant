@@ -11,13 +11,16 @@ import 'trades.dart';
 import 'ui.dart';
 
 const categoryNames = {
-  'stone': 'Камень и блоки',
   'weapon': 'Оружие',
   'weapons': 'Оружие',
   'armor': 'Доспехи',
   'armors': 'Доспехи',
   'accessories': 'Аксессуары',
   'artefacts': 'Артефакты',
+  'artefacts/fragments': 'Руны, души и реликвии',
+  'artefacts/fragments/runes': 'Руны',
+  'artefacts/fragments/souls': 'Души',
+  'artefacts/fragments/relics': 'Реликвии',
   'bags': 'Сумки',
   'capes': 'Плащи',
   'craft': 'Предметы для крафта',
@@ -42,6 +45,9 @@ const categoryNames = {
   'tools': 'Инструменты',
   'vanity': 'Косметические предметы',
   'other': 'Другое',
+  'other/luxurygoods': 'Предметы роскоши',
+  'other/maps': 'Карты и путевые камни',
+  'other/maps/randomdungeons_fragments': 'Фрагменты путевых камней',
 };
 
 String categoryName(String value) =>
