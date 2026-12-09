@@ -9,6 +9,92 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 
 void main() {
+  testWidgets('grouped catalog opens the filtered tier and quality',
+      (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    const t4 = {'item': 'T4_BAG', 'name_ru': 'Сумка', 'tier': 4};
+    const t5 = {'item': 'T5_BAG', 'name_ru': 'Сумка', 'tier': 5};
+    final requests = <Map<String, String>>[];
+    final opened = <String?>[];
+    final api = MarketApi(
+      parseEndpoint('http://127.0.0.1:8766'),
+      client: MockClient((request) async {
+        final query = request.url.queryParameters;
+        if (request.url.path == '/v1/catalog') {
+          requests.add(query);
+          return response({
+            'total': 1,
+            'items': [
+              if (query['tier'] == '5')
+                {
+                  ...t5,
+                  'variants': [t5]
+                }
+              else
+                {
+                  ...t4,
+                  'variants': [t4, t5]
+                },
+            ],
+          });
+        }
+        opened.add(query['item']);
+        return response({
+          'cities': [
+            {
+              'city': 'Bridgewatch',
+              'qualities': [
+                {'quality': 1},
+                {'quality': 5},
+              ],
+            }
+          ],
+        });
+      }),
+    );
+    addTearDown(api.close);
+    await tester.pumpWidget(MaterialApp(
+      theme: marketTheme(),
+      home: Scaffold(body: CatalogScreen(api: api)),
+    ));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), 'сумка');
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pumpAndSettle();
+    expect(requests.last, containsPair('grouped', 'true'));
+    expect(requests.last, containsPair('q', 'сумка'));
+    expect(find.text('Сумка'), findsOneWidget);
+    await tester.tap(find.text('Сумка'));
+    await tester.pumpAndSettle();
+    expect(opened.last, 'T4_BAG');
+    expect(find.text('Обычное'), findsOneWidget);
+    await tester.tap(find.text('T4.0'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('T5.0').last);
+    await tester.pumpAndSettle();
+    expect(opened.last, 'T5_BAG');
+    await tester.tap(find.widgetWithText(TextButton, 'Каталог'));
+    await tester.pumpAndSettle();
+    tester
+        .widget<Select<int>>(find.widgetWithText(Select<int>, 'Тир'))
+        .onChanged!(5);
+    await tester.pumpAndSettle();
+    tester
+        .widget<Select<int>>(find.widgetWithText(Select<int>, 'Качество'))
+        .onChanged!(5);
+    await tester.pumpAndSettle();
+    expect(requests.last, containsPair('tier', '5'));
+    expect(requests.last, containsPair('quality', '5'));
+    await tester.tap(find.text('Сумка'));
+    await tester.pumpAndSettle();
+    expect(opened.last, 'T5_BAG');
+    expect(find.text('Шедевр'), findsOneWidget);
+    expect(find.text('Обычное'), findsNothing);
+  });
+
   testWidgets(
     'wide catalog compares all active cities with one period and lazy quotes',
     (tester) async {

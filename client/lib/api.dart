@@ -175,6 +175,7 @@ class MarketItem {
         name = string(row['name_ru']),
         tier = number(row['tier'])?.toInt(),
         enchantment = number(row['enchantment'])?.toInt(),
+        variants = objects(row['variants']).map(MarketItem.fromJson).toList(),
         category = string(row['category']),
         craftable = row['craftable'] == true || row['craftable'] == 1;
 
@@ -182,6 +183,7 @@ class MarketItem {
       : name = '',
         tier = null,
         enchantment = null,
+        variants = const [],
         category = '',
         craftable = false;
 
@@ -189,6 +191,7 @@ class MarketItem {
   final String name;
   final int? tier;
   final int? enchantment;
+  final List<MarketItem> variants;
   final String category;
   final bool craftable;
 

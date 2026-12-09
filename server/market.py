@@ -317,6 +317,7 @@ class Market:
         if not isinstance(q, str) or len(q) > 100:
             raise ApiError('Invalid search text')
         q = q.strip().casefold().replace('ё', 'е')
+        grouped = boolean(data, 'grouped')
         tier = integer(data, 'tier', low=1, high=8) if 'tier' in data else None
         enchantment = integer(data, 'enchantment', low=0, high=4) if 'enchantment' in data else None
         included, excluded = category_filter(data)
@@ -331,24 +332,48 @@ class Market:
         sql = ('SELECT c.*,m.tier,m.enchantment,m.category FROM catalog c LEFT JOIN catalog_meta m USING(item)'
                if 'catalog_meta' in self.tables else 'SELECT c.*,NULL tier,NULL enchantment,NULL category FROM catalog c')
         items = []
+        families = {}
+        matching = set()
         for row in self.db.execute(sql):
             item, name, recipe = row['item'], row['name_ru'], row['recipe']
             if not name or not name.strip() or name.strip().casefold() == item.casefold():
                 if not q or q not in item.casefold():
                     continue
                 name = item
-            if q and not all(term in f'{name} {item}'.casefold().replace('ё', 'е') for term in q.split()):
+            matches = not q or all(term in f'{name} {item}'.casefold().replace('ё', 'е') for term in q.split())
+            if not grouped and not matches:
                 continue
             item_tier, item_enchantment = item_parts(item)
             item_category = row['category'] or ('craft' if recipe else 'material')
+            if not category_matches(item, item_category, included, excluded):
+                continue
+            if grouped:
+                family = re.sub(r'^T[1-8]_', '', item)
+                if item_tier is not None:
+                    family = re.sub(r'(?:_LEVEL[1-4])?(?:@[1-4])$|_LEVEL[1-4]$', '', family)
+                family = (item_tier is not None, family)
+                if matches:
+                    matching.add(family)
             if ((tier is not None and tier != item_tier) or
                 (enchantment is not None and enchantment != item_enchantment) or
-                not category_matches(item, item_category, included, excluded) or
                 (eligible is not None and item not in eligible) or
                 (craftable is not None and craftable != bool(recipe))):
                 continue
-            items.append(dict(item=item, name_ru=name, tier=item_tier, enchantment=item_enchantment,
-                              category=item_category, craftable=bool(recipe)))
+            variant = dict(item=item, name_ru=name, tier=item_tier, enchantment=item_enchantment,
+                           category=item_category, craftable=bool(recipe))
+            if grouped:
+                families.setdefault(family, []).append((matches, variant))
+            else:
+                items.append(variant)
+        if grouped:
+            for family, eligible_variants in families.items():
+                if family not in matching:
+                    continue
+                variants = sorted(eligible_variants, key=lambda candidate: (
+                    candidate[1]['tier'] or 0, candidate[1]['enchantment'], candidate[1]['item']))
+                default = min(variants, key=lambda candidate: (
+                    candidate[1]['item'].casefold() != q, not candidate[0]))
+                items.append(dict(default[1], variants=[variant for _, variant in variants]))
         items.sort(key=lambda row: (row['name_ru'].casefold(), row['item']))
         return dict(items=items[offset:offset + limit], total=len(items), categories=self.categories())
 

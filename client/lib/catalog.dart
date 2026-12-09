@@ -166,11 +166,13 @@ class CatalogScreenState extends State<CatalogScreen> {
   late DateTimeRange range = periodRange(period, customPeriod);
   late Future<CatalogPage> results = fetch();
   MarketItem? selection;
+  MarketItem? family;
   CatalogSelection? rankedSelection;
   List<String> categories = [];
 
   Future<CatalogPage> fetch() => widget.api.catalog({
         'q': query,
+        'grouped': true,
         'category': category,
         'exclude_categories': excluded.join(','),
         'tier': tier == 0 ? null : tier,
@@ -189,6 +191,9 @@ class CatalogScreenState extends State<CatalogScreen> {
   void filter(VoidCallback mutation) => setState(() {
         mutation();
         offset = 0;
+        selection = null;
+        family = null;
+        rankedSelection = null;
         results = fetch();
       });
 
@@ -222,6 +227,7 @@ class CatalogScreenState extends State<CatalogScreen> {
     final link = widget.initialSelection;
     if (link == null) return;
     selection = link.item;
+    family = null;
     rankedSelection = link;
     period = link.period;
     customPeriod = link.customPeriod;
@@ -249,26 +255,7 @@ class CatalogScreenState extends State<CatalogScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                TextField(
-                  controller: search,
-                  focusNode: searchFocus,
-                  textInputAction: TextInputAction.search,
-                  decoration: const InputDecoration(
-                    labelText: 'Название или ID',
-                    prefixIcon: Icon(Icons.search),
-                  ),
-                  onChanged: (value) {
-                    debounce?.cancel();
-                    debounce = Timer(
-                      const Duration(milliseconds: 250),
-                      () => filter(() => query = value.trim()),
-                    );
-                  },
-                  onSubmitted: (value) {
-                    debounce?.cancel();
-                    filter(() => query = value.trim());
-                  },
-                ),
+                searchFilters(),
                 const SizedBox(height: 14),
                 Fields(
                   minimum: 130,
@@ -284,15 +271,6 @@ class CatalogScreenState extends State<CatalogScreen> {
                       onChanged: (value) => filter(() => category = value),
                     ),
                     Select(
-                      label: 'Тир',
-                      value: tier,
-                      options: {
-                        0: 'Все',
-                        for (var n = 1; n <= 8; n++) n: 'T$n'
-                      },
-                      onChanged: (value) => filter(() => tier = value),
-                    ),
-                    Select(
                       label: 'Зачарование',
                       value: enchantment,
                       options: {
@@ -301,12 +279,6 @@ class CatalogScreenState extends State<CatalogScreen> {
                         for (var n = 1; n <= 4; n++) n: '+$n',
                       },
                       onChanged: (value) => filter(() => enchantment = value),
-                    ),
-                    Select(
-                      label: 'Качество',
-                      value: quality,
-                      options: {0: 'Все', ...qualities},
-                      onChanged: (value) => filter(() => quality = value),
                     ),
                     CategoryExclusions(
                       categories: categories,
@@ -338,19 +310,23 @@ class CatalogScreenState extends State<CatalogScreen> {
                         title: Text(item.title),
                         subtitle: Text(
                           [
-                            if (item.tier != null)
+                            if (item.variants.length <= 1 && item.tier != null)
                               'T${item.tier}${item.enchantment == null || item.enchantment == 0 ? '' : '.${item.enchantment}'}',
                             if (item.category.isNotEmpty)
                               categoryName(item.category),
+                            if (item.variants.length > 1)
+                              'Вариантов: ${item.variants.length}',
                           ].join(' · '),
                         ),
-                        selected: selection?.id == item.id,
+                        selected: selection != null &&
+                            (family?.id == item.id || selection?.id == item.id),
                         shape: RoundedRectangleBorder(
                           borderRadius: BorderRadius.circular(9),
                         ),
                         trailing: const Icon(Icons.chevron_right, size: 18),
                         onTap: () => setState(() {
-                          if (selection?.id != item.id) rankedSelection = null;
+                          rankedSelection = null;
+                          family = item;
                           selection = item;
                         }),
                       ),
@@ -389,6 +365,55 @@ class CatalogScreenState extends State<CatalogScreen> {
           ),
         ],
       );
+
+  Widget searchFilters() {
+    final name = TextField(
+      controller: search,
+      focusNode: searchFocus,
+      textInputAction: TextInputAction.search,
+      decoration: const InputDecoration(
+        labelText: 'Название или ID',
+        prefixIcon: Icon(Icons.search),
+      ),
+      onChanged: (value) {
+        debounce?.cancel();
+        debounce = Timer(
+          const Duration(milliseconds: 250),
+          () => filter(() => query = value.trim()),
+        );
+      },
+      onSubmitted: (value) {
+        debounce?.cancel();
+        filter(() => query = value.trim());
+      },
+    );
+    final variants = [
+      Select<int>(
+        label: 'Тир',
+        value: tier,
+        options: {0: 'Все', for (var n = 1; n <= 8; n++) n: 'T$n'},
+        onChanged: (value) => filter(() => tier = value),
+      ),
+      Select<int>(
+        label: 'Качество',
+        value: quality,
+        options: {0: 'Все', ...qualities},
+        onChanged: (value) => filter(() => quality = value),
+      ),
+    ];
+    return LayoutBuilder(builder: (context, constraints) {
+      final filters = Row(spacing: 10, children: [
+        for (final field in variants) Expanded(child: field),
+      ]);
+      if (constraints.maxWidth < 460) {
+        return Column(spacing: 10, children: [name, filters]);
+      }
+      return Row(spacing: 10, children: [
+        Expanded(child: name),
+        SizedBox(width: 245, child: filters),
+      ]);
+    });
+  }
 
   @override
   Widget build(BuildContext context) => CallbackShortcuts(
@@ -451,6 +476,9 @@ class CatalogScreenState extends State<CatalogScreen> {
         api: widget.api,
         item: item,
         quality: rankedSelection?.quality ?? (quality == 0 ? 1 : quality),
+        onlyQuality: rankedSelection == null && quality != 0 ? quality : null,
+        variants: family?.variants ?? const [],
+        onVariantChanged: (variant) => setState(() => selection = variant),
         activeCity: rankedSelection?.city,
         heading: heading,
         period: period,
@@ -468,6 +496,9 @@ class ItemMarket extends StatefulWidget {
     required this.api,
     required this.item,
     required this.quality,
+    this.onlyQuality,
+    this.variants = const [],
+    this.onVariantChanged,
     this.activeCity,
     required this.heading,
     required this.period,
@@ -480,6 +511,9 @@ class ItemMarket extends StatefulWidget {
   final MarketApi api;
   final MarketItem item;
   final int quality;
+  final int? onlyQuality;
+  final List<MarketItem> variants;
+  final ValueChanged<MarketItem>? onVariantChanged;
   final String? activeCity;
   final bool heading;
   final int period;
@@ -503,13 +537,18 @@ class _ItemMarketState extends State<ItemMarket> {
       'from': widget.range.start.toUtc().toIso8601String(),
       'to': widget.range.end.toUtc().toIso8601String(),
     });
-    return objects(result['cities']).map(_CityHistory.fromJson).toList();
+    return objects(result['cities'])
+        .map((city) =>
+            _CityHistory.fromJson(city, onlyQuality: widget.onlyQuality))
+        .toList();
   }
 
   @override
   void didUpdateWidget(ItemMarket oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.range != widget.range || oldWidget.api != widget.api) {
+    if (oldWidget.range != widget.range ||
+        oldWidget.api != widget.api ||
+        oldWidget.onlyQuality != widget.onlyQuality) {
       comparison = fetch();
     }
   }
@@ -532,7 +571,7 @@ class _ItemMarketState extends State<ItemMarket> {
                         children: [
                           if (widget.heading)
                             Text(
-                              widget.item.title,
+                              widget.item.variantTitle,
                               style: Theme.of(context).textTheme.titleLarge,
                             ),
                           SelectableText(
@@ -545,6 +584,21 @@ class _ItemMarketState extends State<ItemMarket> {
                   ],
                 ),
                 const SizedBox(height: 14),
+                if (widget.variants.length > 1) ...[
+                  Select<MarketItem>(
+                    label: 'Тир и зачарование',
+                    value: widget.variants
+                        .firstWhere((item) => item.id == widget.item.id),
+                    options: {
+                      for (final item in widget.variants)
+                        item: item.tier == null
+                            ? item.title
+                            : 'T${item.tier}.${item.enchantment ?? 0}',
+                    },
+                    onChanged: widget.onVariantChanged,
+                  ),
+                  const SizedBox(height: 14),
+                ],
                 PeriodControl(
                   selected: widget.period,
                   custom: widget.customPeriod,
@@ -558,7 +612,8 @@ class _ItemMarketState extends State<ItemMarket> {
                       api: widget.api,
                       item: widget.item,
                       city: widget.activeCity,
-                      quality: widget.quality,
+                      quality: widget.onlyQuality ??
+                          (widget.activeCity == null ? null : widget.quality),
                     ),
                     if (widget.onTrade != null)
                       TextButton.icon(
@@ -608,9 +663,12 @@ class _ItemMarketState extends State<ItemMarket> {
                       runSpacing: 8,
                       children: [
                         for (final quality in qualities.keys)
-                          _QualityLabel(quality,
-                              active: activeCity != null &&
-                                  quality == widget.quality),
+                          if (widget.onlyQuality == null ||
+                              widget.onlyQuality == quality)
+                            _QualityLabel(quality,
+                                active: (activeCity != null ||
+                                        widget.onlyQuality != null) &&
+                                    quality == widget.quality),
                       ],
                     ),
                   ),
@@ -640,11 +698,13 @@ class _ItemMarketState extends State<ItemMarket> {
 }
 
 class _CityHistory {
-  _CityHistory.fromJson(Json row)
+  _CityHistory.fromJson(Json row, {int? onlyQuality})
       : city = string(row['city']),
         histories = objects(row['qualities'])
             .map(_QualityHistory.fromJson)
-            .where((history) => qualities.containsKey(history.quality))
+            .where((history) =>
+                qualities.containsKey(history.quality) &&
+                (onlyQuality == null || history.quality == onlyQuality))
             .toList()
           ..sort((a, b) => a.quality.compareTo(b.quality));
 

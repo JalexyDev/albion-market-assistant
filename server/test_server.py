@@ -87,6 +87,26 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(data['quotes'][0]['freshness'], 'fresh')
         self.assertEqual(len(self.get('rankings', city='Bridgewatch')['items']), 1)
 
+    def test_catalog_families_search_all_tier_names_and_keep_matching_variants(self):
+        enchanted = ITEM + '@1'
+        expert = ITEM.replace('T4_', 'T5_')
+        other = 'T4_ARMOR_LEATHER_SET1'
+        with closing(sqlite3.connect(self.db_path)) as db, db:
+            db.executemany('INSERT INTO catalog VALUES (?,?,NULL)', [
+                (enchanted, 'Стальные доспехи'), (expert, 'Доспехи эксперта'),
+                (other, 'Стальные доспехи')])
+            db.execute('INSERT INTO quotes VALUES (?,?,5,?,?,?,?)',
+                       (expert, 'Bridgewatch', 'sell_price_min', stamp(-1), 120, stamp(0)))
+        result = self.get('catalog', grouped=True, q='стальные', limit=1)
+        self.assertEqual(result['total'], 2)
+        exact, = self.get('catalog', grouped=True, q=enchanted)['items']
+        self.assertEqual(exact['item'], enchanted)
+        self.assertEqual([row['item'] for row in exact['variants']], [ITEM, enchanted, expert])
+        filtered, = self.get('catalog', grouped=True, q='стальные', tier=5, quality=5)['items']
+        self.assertEqual(filtered['item'], expert)
+        self.assertEqual([row['item'] for row in filtered['variants']], [expert])
+        self.assertEqual(self.get('catalog', q='стальные', tier=5)['total'], 0)
+
     def test_category_exclusions_and_quality_groups_apply_before_ranking_limit(self):
         enchanted = ITEM + '@1'
         rock = 'T4_ROCK'
