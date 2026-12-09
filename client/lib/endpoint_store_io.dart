@@ -1,6 +1,6 @@
 import 'dart:io';
 
-File? endpointFile() {
+File? _settingsFile(String name) {
   String? parent;
   if (Platform.isWindows) {
     parent = Platform.environment['LOCALAPPDATA'];
@@ -11,19 +11,32 @@ File? endpointFile() {
     parent = '$container/Library/Application Support';
   }
   if (parent == null || parent.isEmpty) return null;
-  return File('$parent/AlbionMarketAssistant/endpoint.txt');
+  return File('$parent/AlbionMarketAssistant/$name.txt');
 }
 
-Future<String?> readEndpoint() async {
+Future<String?> readEndpoint() => _read('endpoint');
+Future<bool> writeEndpoint(String value) => _write('endpoint', value);
+String? readItemPickerFilters() {
   try {
-    return await endpointFile()?.readAsString();
+    return _settingsFile('item-picker-filters')?.readAsStringSync();
   } on FileSystemException {
     return null;
   }
 }
 
-Future<bool> writeEndpoint(String value) async {
-  final file = endpointFile();
+Future<bool> writeItemPickerFilters(String value) =>
+    _write('item-picker-filters', value);
+
+Future<String?> _read(String name) async {
+  try {
+    return await _settingsFile(name)?.readAsString();
+  } on FileSystemException {
+    return null;
+  }
+}
+
+Future<bool> _write(String name, String value) async {
+  final file = _settingsFile(name);
   if (file == null) return false;
   try {
     await file.parent.create(recursive: true);

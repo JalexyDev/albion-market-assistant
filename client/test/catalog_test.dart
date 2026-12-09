@@ -9,6 +9,67 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 
 void main() {
+  testWidgets('item picker filters, clears and restores all three choices',
+      (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final queries = <Map<String, String>>[];
+    final api = MarketApi(
+      parseEndpoint('http://127.0.0.1:8766'),
+      client: MockClient((request) async {
+        queries.add(request.url.queryParameters);
+        return response({'items': [], 'total': 0});
+      }),
+    );
+    addTearDown(api.close);
+    ItemPickerFilters latest = defaultItemPickerFilters;
+    Future<void> open(String? saved) async {
+      await tester.pumpWidget(MaterialApp(
+        theme: marketTheme(),
+        home: Scaffold(
+          body: ItemPicker(
+            key: ValueKey(saved),
+            api: api,
+            craftableOnly: true,
+            initialFilters: parseItemPickerFilters(saved),
+            onFiltersChanged: (value) => latest = value,
+          ),
+        ),
+      ));
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> choose(String label, int value) async {
+      final field =
+          tester.widget<Select<int>>(find.widgetWithText(Select<int>, label));
+      expect(field.options.values, contains('Все'));
+      field.onChanged!(value);
+      await tester.pumpAndSettle();
+    }
+
+    await open(null);
+    expect(queries.last, containsPair('tier', '4'));
+    expect(queries.last, containsPair('quality', '1'));
+    expect(queries.last, containsPair('enchantment', '0'));
+    expect(queries.last, containsPair('craftable', 'true'));
+    await tester.enterText(find.byType(TextField), 'лук');
+    await choose('Тир', 0);
+    await choose('Качество', 0);
+    await choose('Зачарование', -1);
+    expect(queries.last, containsPair('q', 'лук'));
+    expect(queries.last.keys,
+        isNot(contains(anyOf('tier', 'quality', 'enchantment'))));
+    await choose('Качество', 4);
+    await choose('Зачарование', 2);
+    await open('${latest.tier},${latest.quality},${latest.enchantment}');
+    expect(queries.last.containsKey('tier'), isFalse);
+    expect(queries.last, containsPair('quality', '4'));
+    expect(queries.last, containsPair('enchantment', '2'));
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('grouped catalog opens the filtered tier and quality',
       (tester) async {
     tester.view.physicalSize = const Size(390, 844);

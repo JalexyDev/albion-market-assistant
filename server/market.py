@@ -356,12 +356,7 @@ class Market:
         enchantment = integer(data, 'enchantment', low=0, high=4) if 'enchantment' in data else None
         included, excluded = category_filter(data)
         craftable = boolean(data, 'craftable') if 'craftable' in data else None
-        eligible = None
-        if 'quality' in data:
-            key = quality(data)
-            eligible = {row[0] for row in self.db.execute(
-                'SELECT DISTINCT item FROM quotes WHERE quality=? UNION SELECT DISTINCT item FROM history WHERE quality=?',
-                (key, key))}
+        item_quality = quality(data) if 'quality' in data else None
         limit, offset = integer(data, 'limit', 50, 1, 500), integer(data, 'offset', 0, 0, 100_000)
         sql = ('SELECT c.*,m.tier,m.enchantment,m.category FROM catalog c LEFT JOIN catalog_meta m USING(item)'
                if 'catalog_meta' in self.tables else 'SELECT c.*,NULL tier,NULL enchantment,NULL category FROM catalog c')
@@ -390,8 +385,12 @@ class Market:
                     matching.add(family)
             if ((tier is not None and tier != item_tier) or
                 (enchantment is not None and enchantment != item_enchantment) or
-                (eligible is not None and item not in eligible) or
                 (craftable is not None and craftable != bool(recipe))):
+                continue
+            if item_quality is not None and not self.db.execute('''
+                SELECT EXISTS(SELECT 1 FROM quotes WHERE item=?1 AND quality=?2)
+                    OR EXISTS(SELECT 1 FROM history WHERE item=?1 AND quality=?2)
+                ''', (item, item_quality)).fetchone()[0]:
                 continue
             variant = dict(item=item, name_ru=name, tier=item_tier, enchantment=item_enchantment,
                            category=item_category, craftable=bool(recipe))

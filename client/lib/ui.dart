@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 
 import 'api.dart';
+import 'endpoint_store.dart' as store;
 
 import 'market_theme.dart';
 
@@ -542,42 +543,165 @@ Future<MarketItem?> pickItem(
   BuildContext context,
   MarketApi api, {
   bool craftableOnly = false,
-}) =>
-    showDialog<MarketItem>(
-      context: context,
-      builder: (_) => Dialog(
-        clipBehavior: Clip.antiAlias,
-        child: SizedBox(
-          width: 520,
-          height: 570,
-          child: ItemPicker(api: api, craftableOnly: craftableOnly),
+}) async {
+  final initial = _lastItemPickerFilters ??=
+      parseItemPickerFilters(store.readItemPickerFilters());
+  var latest = initial;
+  final item = await showDialog<MarketItem>(
+    context: context,
+    builder: (_) => Dialog(
+      clipBehavior: Clip.antiAlias,
+      insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
+      child: SizedBox(
+        width: 750,
+        height: 570,
+        child: ItemPicker(
+          api: api,
+          craftableOnly: craftableOnly,
+          initialFilters: initial,
+          onFiltersChanged: (value) => latest = value,
         ),
       ),
-    );
+    ),
+  );
+  if (latest != initial) {
+    _lastItemPickerFilters = latest;
+    await store.writeItemPickerFilters(
+        '${latest.tier},${latest.quality},${latest.enchantment}');
+  }
+  return item;
+}
+
+typedef ItemPickerFilters = ({int tier, int quality, int enchantment});
+const defaultItemPickerFilters = (tier: 4, quality: 1, enchantment: 0);
+ItemPickerFilters? _lastItemPickerFilters;
+
+ItemPickerFilters parseItemPickerFilters(String? saved) {
+  final values = saved?.split(',').map(int.tryParse).toList();
+  if (values case [final int tier, final int quality, final int enchantment]
+      when tier >= 0 &&
+          tier <= 8 &&
+          quality >= 0 &&
+          quality <= 5 &&
+          enchantment >= -1 &&
+          enchantment <= 4) {
+    return (tier: tier, quality: quality, enchantment: enchantment);
+  }
+  return defaultItemPickerFilters;
+}
 
 class ItemPicker extends StatefulWidget {
-  const ItemPicker({super.key, required this.api, required this.craftableOnly});
+  const ItemPicker({
+    super.key,
+    required this.api,
+    required this.craftableOnly,
+    required this.initialFilters,
+    required this.onFiltersChanged,
+  });
   final MarketApi api;
   final bool craftableOnly;
+  final ItemPickerFilters initialFilters;
+  final ValueChanged<ItemPickerFilters> onFiltersChanged;
 
   @override
   State<ItemPicker> createState() => _ItemPickerState();
 }
 
 class _ItemPickerState extends State<ItemPicker> {
-  String query = '';
+  final search = TextEditingController();
+  late ItemPickerFilters filters = widget.initialFilters;
   Timer? debounce;
   late Future<CatalogPage> results = fetch();
   Future<CatalogPage> fetch() => widget.api.catalog({
-        'q': query,
+        'q': search.text.trim(),
+        if (filters.tier != 0) 'tier': filters.tier,
+        if (filters.quality != 0) 'quality': filters.quality,
+        if (filters.enchantment != -1) 'enchantment': filters.enchantment,
         if (widget.craftableOnly) 'craftable': true,
         'limit': 50,
       });
 
+  void refresh([ItemPickerFilters? value]) {
+    debounce?.cancel();
+    setState(() {
+      if (value != null) filters = value;
+      results = fetch();
+    });
+    if (value != null) widget.onFiltersChanged(value);
+  }
+
   @override
   void dispose() {
     debounce?.cancel();
+    search.dispose();
     super.dispose();
+  }
+
+  Widget searchBar() {
+    final field = TextField(
+      controller: search,
+      autofocus: true,
+      textInputAction: TextInputAction.search,
+      decoration: const InputDecoration(
+        labelText: 'Название или ID',
+        prefixIcon: Icon(Icons.search),
+      ),
+      onSubmitted: (_) => refresh(),
+      onChanged: (_) {
+        debounce?.cancel();
+        debounce = Timer(const Duration(milliseconds: 250), refresh);
+      },
+    );
+    final controls = [
+      Select<int>(
+        label: 'Тир',
+        value: filters.tier,
+        options: {0: 'Все', for (var n = 1; n <= 8; n++) n: 'T$n'},
+        onChanged: (value) => refresh((
+          tier: value,
+          quality: filters.quality,
+          enchantment: filters.enchantment,
+        )),
+      ),
+      Select<int>(
+        label: 'Качество',
+        value: filters.quality,
+        options: {0: 'Все', ...qualities},
+        onChanged: (value) => refresh((
+          tier: filters.tier,
+          quality: value,
+          enchantment: filters.enchantment,
+        )),
+      ),
+      Select<int>(
+        label: 'Зачарование',
+        value: filters.enchantment,
+        options: {-1: 'Все', for (var n = 0; n <= 4; n++) n: '+$n'},
+        onChanged: (value) => refresh((
+          tier: filters.tier,
+          quality: filters.quality,
+          enchantment: value,
+        )),
+      ),
+    ];
+    return LayoutBuilder(builder: (_, constraints) {
+      if (constraints.maxWidth >= 560) {
+        return Row(spacing: 8, children: [
+          Expanded(child: field),
+          SizedBox(width: 76, child: controls[0]),
+          SizedBox(width: 116, child: controls[1]),
+          SizedBox(width: 122, child: controls[2]),
+        ]);
+      }
+      return Column(
+        spacing: 8,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          field,
+          Fields(minimum: 96, children: controls),
+        ],
+      );
+    });
   }
 
   @override
@@ -602,28 +726,12 @@ class _ItemPickerState extends State<ItemPicker> {
               ],
             ),
             const SizedBox(height: 8),
-            TextField(
-              autofocus: true,
-              decoration: const InputDecoration(
-                labelText: 'Название или ID',
-                prefixIcon: Icon(Icons.search),
-              ),
-              onChanged: (value) {
-                debounce?.cancel();
-                debounce = Timer(
-                  const Duration(milliseconds: 250),
-                  () => setState(() {
-                    query = value.trim();
-                    results = fetch();
-                  }),
-                );
-              },
-            ),
+            searchBar(),
             const SizedBox(height: 6),
             Expanded(
               child: Load(
                 future: results,
-                retry: () => setState(() => results = fetch()),
+                retry: refresh,
                 builder: (page) {
                   final items = widget.craftableOnly
                       ? page.items.where((item) => item.craftable).toList()
