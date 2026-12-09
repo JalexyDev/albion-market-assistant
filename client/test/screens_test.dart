@@ -5,6 +5,7 @@ import 'package:albion_market_assistant/catalog.dart';
 import 'package:albion_market_assistant/craft.dart';
 import 'package:albion_market_assistant/main.dart';
 import 'package:albion_market_assistant/portfolio.dart';
+import 'package:albion_market_assistant/price_alerts.dart';
 import 'package:albion_market_assistant/rankings.dart';
 import 'package:albion_market_assistant/trades.dart';
 import 'package:albion_market_assistant/ui.dart';
@@ -974,6 +975,76 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('new watch covers all markets and groups prices by quality',
+      (tester) async {
+    Json? saved;
+    const item = {
+      'item': 'T4_BAG',
+      'name_ru': 'Сумка',
+      'tier': 4,
+      'enchantment': 0,
+    };
+    final api = MarketApi(
+      parseEndpoint('http://127.0.0.1:8766'),
+      client: MockClient((request) async {
+        if (request.method == 'POST') {
+          saved = jsonDecode(request.body) as Json;
+          return response({'id': 1, 'count': 40});
+        }
+        if (request.url.path == '/v1/catalog') {
+          return response({
+            'items': [item],
+            'total': 1,
+          });
+        }
+        return response({
+          'watches': [
+            if (saved != null)
+              for (final (i, market) in ['Caerleon', 'Black Market'].indexed)
+                for (final quality in [1, 5])
+                  {
+                    ...item,
+                    'id': i * 5 + quality,
+                    'city': market,
+                    'quality': quality,
+                    'quantity': 1,
+                    'proceeds': 100 + 50 * i,
+                  },
+          ],
+        });
+      }),
+    );
+    await tester.pumpWidget(MaterialApp(
+      theme: marketTheme(),
+      home: Scaffold(
+        body: PriceWatchesScreen(api: api, active: true, onChart: (_) {}),
+      ),
+    ));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Добавить товар'));
+    await tester.pumpAndSettle();
+    expect(find.text('Все рынки'), findsOneWidget);
+    expect(find.text('Все качества'), findsOneWidget);
+    await tester.tap(find.text('Выбрать предмет'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Сумка · 4.0'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Сохранить'));
+    await tester.pumpAndSettle();
+    expect(saved, containsPair('city', '*'));
+    expect(saved, containsPair('quality', 0));
+    await tester.tap(find.text('Сумка · 4.0'));
+    await tester.pumpAndSettle();
+    expect(find.text('Шедевр'), findsOneWidget);
+    expect(
+        find.text('Чёрный рынок · 150 за шт. после налога'), findsNWidgets(2));
+    await tester.tap(find.text('Обычное'));
+    await tester.pumpAndSettle();
+    expect(find.text('Карлеон'), findsOneWidget);
+    expect(find.text('Чёрный рынок'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('ranking opens the exact variant, dates and market in catalogue',
       (tester) async {
     tester.view.physicalSize = const Size(390, 844);
@@ -989,17 +1060,33 @@ void main() {
       client: MockClient((request) async {
         final query = request.url.queryParameters;
         switch (request.url.path) {
+          case '/v1/status':
+            return response({
+              'categories': ['artefacts', 'stone'],
+            });
           case '/v1/rankings':
             ranked.add(query);
+            final entry = {
+              'item': 'T4_BAG@2',
+              'name_ru': 'Сумка',
+              'craftable': true,
+              'change_pct': 16,
+              'raw_change_pct': 80,
+              'volume': 12,
+            };
             return response({
               'items': [
                 {
-                  'item': 'T4_BAG@2',
-                  'name_ru': 'Сумка',
-                  'craftable': true,
-                  'change_pct': 16,
-                  'raw_change_pct': 80,
-                  'volume': 12,
+                  ...entry,
+                  if (query['quality'] == '0') ...{
+                    'quality': 4,
+                    'tier': 4,
+                    'enchantment': 2,
+                    'variants': [
+                      {...entry, 'quality': 4},
+                      {...entry, 'quality': 5, 'change_pct': 6},
+                    ],
+                  }
                 }
               ]
             });
@@ -1065,7 +1152,13 @@ void main() {
 
     await tap('Бриджуотч');
     await tap('Чёрный рынок');
-    await tap('Обычное');
+    await tap('Скрыть категории');
+    await tap('Артефакты');
+    await tap('Применить');
+    expect(ranked.last['exclude_categories'], 'artefacts');
+    await tap('Сумка · 4.2');
+    expect(find.text('Шедевр'), findsOneWidget);
+    await tap('Все качества');
     await tap('Отличное');
     await tap('1 месяц');
     await tap('Сумка');

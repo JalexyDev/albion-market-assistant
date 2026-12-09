@@ -93,6 +93,26 @@ def quality(data):
     return integer(data, 'quality', 1, 1, 5)
 
 
+def category_tags(item, category):
+    tags = {category}
+    if re.match(r'^T[1-8]_(?:ROCK|STONEBLOCK)(?:_|@|$)', item):
+        tags.add('stone')
+    return tags
+
+
+def category_filter(data):
+    include = string(data, 'category') if 'category' in data else None
+    raw = data.get('exclude_categories', '')
+    if not isinstance(raw, str) or len(raw) > 1000:
+        raise ApiError('exclude_categories must be a comma-separated string')
+    return include, set(filter(None, (value.strip() for value in raw.split(','))))
+
+
+def category_matches(item, category, included, excluded):
+    tags = category_tags(item, category)
+    return (included is None or included in tags) and not (excluded & tags)
+
+
 def utc(value):
     parsed = datetime.fromisoformat(value)
     return parsed.replace(tzinfo=UTC) if parsed.tzinfo is None else parsed.astimezone(UTC)
@@ -278,8 +298,19 @@ class Market:
 
     def categories(self):
         if 'catalog_meta' not in self.tables:
-            return ['craft', 'material']
-        return [row[0] for row in self.db.execute('SELECT DISTINCT category FROM catalog_meta ORDER BY category')]
+            return ['craft', 'material', 'stone']
+        categories = {row[0] for row in self.db.execute('SELECT DISTINCT category FROM catalog_meta')}
+        return sorted(categories | {'stone'})
+
+    def category_scope(self, data):
+        included, excluded = category_filter(data)
+        if included is None and not excluded:
+            return None
+        query = ('SELECT c.item,c.recipe,m.category FROM catalog c LEFT JOIN catalog_meta m USING(item)'
+                 if 'catalog_meta' in self.tables else 'SELECT item,recipe,NULL category FROM catalog')
+        return {row['item'] for row in self.db.execute(query)
+                if category_matches(row['item'], row['category'] or ('craft' if row['recipe'] else 'material'),
+                                    included, excluded)}
 
     def catalog(self, data):
         q = data.get('q', '')
@@ -288,7 +319,7 @@ class Market:
         q = q.strip().casefold().replace('ё', 'е')
         tier = integer(data, 'tier', low=1, high=8) if 'tier' in data else None
         enchantment = integer(data, 'enchantment', low=0, high=4) if 'enchantment' in data else None
-        category = string(data, 'category') if 'category' in data else None
+        included, excluded = category_filter(data)
         craftable = boolean(data, 'craftable') if 'craftable' in data else None
         eligible = None
         if 'quality' in data:
@@ -312,7 +343,8 @@ class Market:
             item_category = row['category'] or ('craft' if recipe else 'material')
             if ((tier is not None and tier != item_tier) or
                 (enchantment is not None and enchantment != item_enchantment) or
-                (category and category != item_category) or (eligible is not None and item not in eligible) or
+                not category_matches(item, item_category, included, excluded) or
+                (eligible is not None and item not in eligible) or
                 (craftable is not None and craftable != bool(recipe))):
                 continue
             items.append(dict(item=item, name_ru=name, tier=item_tier, enchantment=item_enchantment,
@@ -414,7 +446,11 @@ class Market:
         return dict(item=item, cities=[dict(city=city, qualities=qualities[city]) for city in CITIES])
 
     def rankings(self, data):
-        city, qual = choice(data, 'city', CITIES, 'Bridgewatch'), quality(data)
+        city = choice(data, 'city', CITIES, 'Bridgewatch')
+        qual = integer(data, 'quality', 1, 0, 5)
+        grouped = qual == 0
+        first_quality, last_quality = (1, 5) if grouped else (qual, qual)
+        scope = self.category_scope(data)
         start, end = period(data, self.now)
         sort = choice(data, 'sort', ('change_pct', 'deviation_pct', 'volume', 'price_observation_count'), 'change_pct')
         order = choice(data, 'order', ('asc', 'desc'), 'desc')
@@ -422,43 +458,59 @@ class Market:
         limit = integer(data, 'limit', 50, 1, 250)
         short = utc(end) - utc(start) <= timedelta(days=1)
         window, window_parameters = history_window(start, end, short)
-        observations = {row['item']: row for row in self.db.execute('''SELECT q.item,c.name_ru,
+        observations = {(row['item'], row['quality']): row for row in self.db.execute('''SELECT q.item,q.quality,c.name_ru,
             c.recipe IS NOT NULL AND c.recipe<>'' AS craftable,
             COUNT(DISTINCT q.observed) AS count,MAX(q.observed) AS observed FROM quotes q
-            JOIN catalog c USING(item) WHERE q.city=? AND q.quality=? AND q.observed>=? AND q.observed<?
-            GROUP BY q.item''', (city, qual, start, end))}
+            JOIN catalog c USING(item) WHERE q.city=? AND q.quality BETWEEN ? AND ? AND q.observed>=? AND q.observed<?
+            GROUP BY q.item,q.quality''', (city, first_quality, last_quality, start, end))
+                        if scope is None or row['item'] in scope}
         # Stream in primary-key order to keep working memory proportional to the output.
         rows = self.db.execute(f'''SELECT h.item,c.name_ru,c.recipe IS NOT NULL AND c.recipe<>'' AS craftable,
-             h.price,h.volume,h.observed,h.hours FROM history h
-             JOIN catalog c USING(item) WHERE h.city=? AND h.quality=? AND {window}
-             AND h.price>0 AND h.volume>0 ORDER BY h.item,h.hours,h.observed''',
-             (city, qual, *window_parameters))
+             h.quality,h.price,h.volume,h.observed,h.hours FROM history h
+             JOIN catalog c USING(item) WHERE h.city=? AND h.quality BETWEEN ? AND ? AND {window}
+             AND h.price>0 AND h.volume>0 ORDER BY h.item,h.quality,h.hours,h.observed''',
+             (city, first_quality, last_quality, *window_parameters))
         items = []
-        for item, points in groupby(rows, key=lambda row: row['item']):
+        for (item, item_quality), points in groupby(rows, key=lambda row: (row['item'], row['quality'])):
+            if scope is not None and item not in scope:
+                continue
             values = list(points)
             granularity = values[0]['hours']
             values = [value for value in values if value['hours'] == granularity]
-            quotes = observations.pop(item, None)
+            quotes = observations.pop((item, item_quality), None)
             observed = quotes['observed'] if sort == 'price_observation_count' and quotes else values[-1]['observed']
             age = freshness(observed, self.now)
             if age == 'stale' and not include_stale:
                 continue
             result = dict(item=item, name_ru=values[0]['name_ru'], craftable=bool(values[0]['craftable']),
-                          city=city, quality=qual,
+                          city=city, quality=item_quality,
                           price_observation_count=quotes['count'] if quotes else 0,
                           observed_at=iso(observed), freshness=age, granularity_hours=granularity,
                           **summarize(values, granularity, short))
-            if result[sort] is not None:
+            if grouped or result[sort] is not None:
                 items.append(result)
         if sort == 'price_observation_count':
-            for item, quotes in observations.items():
+            for (item, item_quality), quotes in observations.items():
                 age = freshness(quotes['observed'], self.now)
                 if include_stale or age != 'stale':
                     items.append(dict(item=item, name_ru=quotes['name_ru'], craftable=bool(quotes['craftable']),
-                                      city=city, quality=qual,
+                                      city=city, quality=item_quality,
                                       observed_at=iso(quotes['observed']), freshness=age, granularity_hours=None,
                                       price_observation_count=quotes['count'], **summarize([], 24, short)))
-        items.sort(key=lambda row: (row[sort] * (-1 if order == 'desc' else 1), row['item']))
+        def ranking_key(row):
+            return row[sort] * (-1 if order == 'desc' else 1), row['item'], row['quality']
+
+        if grouped:
+            groups = []
+            for item, variants in groupby(sorted(items, key=lambda row: row['item']), key=lambda row: row['item']):
+                variants = sorted(variants, key=lambda row: row['quality'])
+                ranked = [row for row in variants if row[sort] is not None]
+                if ranked:
+                    tier, enchantment = item_parts(item)
+                    groups.append(dict(min(ranked, key=ranking_key), tier=tier, enchantment=enchantment,
+                                       variants=variants))
+            items = groups
+        items.sort(key=ranking_key)
         return dict(items=items[:limit])
 
     def trade(self, data):
@@ -515,6 +567,7 @@ class Market:
 
     def opportunities(self, data):
         qual, limit = quality(data), integer(data, 'limit', 50, 1, 250)
+        scope = self.category_scope(data)
         qty = integer(data, 'quantity', 1)
         target = number(data, 'roi_target_pct', 30, 30, 40)
         age = number(data, 'max_price_age_days', 2, 0, 21)
@@ -529,6 +582,8 @@ class Market:
                 SELECT r.*,c.name_ru FROM recent r JOIN catalog c USING(item) WHERE n=1 ORDER BY r.item'''
         by_item = {}
         for row in self.db.execute(sql, (qual, BUY, SELL, start, now)):
+            if scope is not None and row['item'] not in scope:
+                continue
             result = by_item.setdefault(row['item'], (row['name_ru'], {}))[1]
             side = 'buy' if row['side'] == BUY else 'sell'
             result[row['city'], side] = quote_execution(row)
@@ -536,6 +591,8 @@ class Market:
             books = self.db.execute('''SELECT b.*,c.name_ru FROM depth_books b JOIN catalog c USING(item)
                 WHERE b.quality=? AND b.received>=? AND b.received<=?''', (qual, start, now))
             for row in books:
+                if scope is not None and row['item'] not in scope:
+                    continue
                 result = by_item.setdefault(row['item'], (row['name_ru'], {}))[1]
                 book = json.loads(row['body'])
                 for side in ('buy', 'sell'):

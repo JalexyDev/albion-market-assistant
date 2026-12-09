@@ -636,7 +636,7 @@ class _ItemPickerState extends State<ItemPicker> {
                       final item = items[index];
                       return ListTile(
                         leading: ItemIcon(item),
-                        title: Text(item.title),
+                        title: Text(item.variantTitle),
                         subtitle: Text(item.id),
                         onTap: () => Navigator.pop(context, item),
                       );

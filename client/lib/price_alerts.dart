@@ -62,7 +62,9 @@ class _PriceWatchesScreenState extends State<PriceWatchesScreen> {
   late Future<Json> data = widget.api.get('price-watches');
   final deleting = <Object?>{};
 
-  void refresh() => setState(() => data = widget.api.get('price-watches'));
+  void refresh() => setState(() {
+        data = widget.api.get('price-watches');
+      });
 
   @override
   void didUpdateWidget(PriceWatchesScreen oldWidget) {
@@ -91,11 +93,31 @@ class _PriceWatchesScreenState extends State<PriceWatchesScreen> {
     if (saved == true && mounted) refresh();
   }
 
-  Future<void> remove(Json watch) async {
-    final id = watch['id'];
+  Future<void> remove(Json watch, {bool all = false}) async {
+    final id = all ? watch['item'] : watch['id'];
+    if (all) {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('Прекратить отслеживание?'),
+          content: Text(MarketItem.fromJson(watch).variantTitle),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Отмена'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('Прекратить на всех рынках'),
+            ),
+          ],
+        ),
+      );
+      if (confirmed != true || !mounted) return;
+    }
     setState(() => deleting.add(id));
     try {
-      await widget.api.post('price-watches/remove', {'id': id});
+      await widget.api.post('price-watches/remove', {all ? 'item' : 'id': id});
       if (mounted) refresh();
     } on ApiException catch (error) {
       if (mounted) {
@@ -106,6 +128,25 @@ class _PriceWatchesScreenState extends State<PriceWatchesScreen> {
       if (mounted) setState(() => deleting.remove(id));
     }
   }
+
+  List<Widget> actions(Json watch) => [
+        TextButton.icon(
+          onPressed: () => open(watch),
+          icon: const Icon(Icons.chevron_right),
+          label: const Text('Открыть товар'),
+        ),
+        IconButton(
+          tooltip: 'Изменить отслеживание',
+          onPressed: deleting.contains(watch['id']) ? null : () => edit(watch),
+          icon: const Icon(Icons.edit_outlined),
+        ),
+        IconButton(
+          tooltip: 'Прекратить отслеживание',
+          onPressed:
+              deleting.contains(watch['id']) ? null : () => remove(watch),
+          icon: const Icon(Icons.notifications_off_outlined),
+        ),
+      ];
 
   @override
   Widget build(BuildContext context) => PageBody(
@@ -131,44 +172,137 @@ class _PriceWatchesScreenState extends State<PriceWatchesScreen> {
             retry: refresh,
             builder: (result) {
               final watches = objects(result['watches']);
+              final groups = <String, List<Json>>{};
+              for (final watch in watches) {
+                (groups[string(watch['item'])] ??= []).add(watch);
+              }
               return Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   if (watches.isEmpty)
                     const Empty(
                         'Добавьте предмет и укажите, сколько хотите продать.'),
-                  for (final watch in watches)
-                    _WatchCard(
-                      row: watch,
-                      subtitle: _watchStatus(watch),
-                      actions: [
-                        TextButton.icon(
-                          onPressed: () => open(watch),
-                          icon: const Icon(Icons.chevron_right),
-                          label: const Text('Открыть товар'),
-                        ),
-                        IconButton(
-                          tooltip: 'Изменить отслеживание',
-                          onPressed: deleting.contains(watch['id'])
-                              ? null
-                              : () => edit(watch),
-                          icon: const Icon(Icons.edit_outlined),
-                        ),
-                        IconButton(
-                          tooltip: 'Прекратить отслеживание',
-                          onPressed: deleting.contains(watch['id'])
-                              ? null
-                              : () => remove(watch),
-                          icon: const Icon(Icons.notifications_off_outlined),
-                        ),
-                      ],
-                    ),
+                  for (final rows in groups.values)
+                    if (rows.length == 1)
+                      _WatchCard(
+                        row: rows.single,
+                        subtitle: _watchStatus(rows.single),
+                        actions: actions(rows.single),
+                      )
+                    else
+                      _WatchGroup(
+                        rows: rows,
+                        actions: actions,
+                        remove: deleting.contains(rows.first['item'])
+                            ? null
+                            : () => remove(rows.first, all: true),
+                      ),
                 ],
               );
             },
           ),
         ],
       );
+}
+
+class _WatchGroup extends StatelessWidget {
+  const _WatchGroup({required this.rows, required this.actions, this.remove});
+
+  final List<Json> rows;
+  final List<Widget> Function(Json) actions;
+  final VoidCallback? remove;
+
+  @override
+  Widget build(BuildContext context) {
+    final item = MarketItem.fromJson(rows.first);
+    final markets = rows.map((row) => row['city']).toSet();
+    final byQuality = <int, List<Json>>{};
+    for (final row in rows) {
+      final quality = number(row['quality'])?.toInt() ?? 1;
+      (byQuality[quality] ??= []).add(row);
+    }
+    final grades = byQuality.keys.toList()..sort();
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: Surface(
+        padding: 6,
+        child: ExpansionTile(
+          key: PageStorageKey('watch-${item.id}'),
+          leading: ItemIcon(item),
+          title: Text(item.variantTitle),
+          subtitle:
+              Text('Рынков: ${markets.length} · качеств: ${grades.length}'),
+          children: [
+            for (final grade in grades)
+              _WatchQuality(
+                key: PageStorageKey('watch-${item.id}-$grade'),
+                grade: grade,
+                rows: byQuality[grade]!,
+                actions: actions,
+                expanded: grades.length == 1,
+              ),
+            TextButton(
+              onPressed: remove,
+              child: const Text('Прекратить отслеживание предмета'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _WatchQuality extends StatelessWidget {
+  const _WatchQuality({
+    super.key,
+    required this.grade,
+    required this.rows,
+    required this.actions,
+    required this.expanded,
+  });
+
+  final int grade;
+  final List<Json> rows;
+  final List<Widget> Function(Json) actions;
+  final bool expanded;
+
+  num? netUnit(Json row) {
+    final proceeds = number(row['proceeds']);
+    final quantity = number(row['quantity']);
+    return proceeds != null && quantity != null && quantity > 0
+        ? proceeds / quantity
+        : null;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ordered = [...rows]
+      ..sort((a, b) => (netUnit(b) ?? -1).compareTo(netUnit(a) ?? -1));
+    final best = ordered.first;
+    final unit = netUnit(best);
+    return ExpansionTile(
+      initiallyExpanded: expanded,
+      title: Text(qualityName(grade)),
+      subtitle: Text(unit == null
+          ? 'Нет свежей цены на всю партию'
+          : '${cityName(best['city'])} · ${amount(unit)} за шт. после налога'),
+      children: [
+        for (final row in ordered)
+          ListTile(
+            title: Text(cityName(row['city'])),
+            subtitle: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('${amount(row['quantity'])} шт. · ${_watchStatus(row)}'),
+                if (row['proceeds'] != null)
+                  Text('За партию после налога: ${amount(row['proceeds'])}'),
+                Wrap(children: actions(row)),
+              ],
+            ),
+          ),
+      ],
+    );
+  }
 }
 
 class PriceNotificationsScreen extends StatefulWidget {
@@ -184,7 +318,9 @@ class PriceNotificationsScreen extends StatefulWidget {
 class _PriceNotificationsScreenState extends State<PriceNotificationsScreen> {
   late Future<Json> data = widget.api.get('price-alerts');
 
-  void refresh() => setState(() => data = widget.api.get('price-alerts'));
+  void refresh() => setState(() {
+        data = widget.api.get('price-alerts');
+      });
 
   @override
   Widget build(BuildContext context) => Scaffold(
@@ -264,7 +400,7 @@ class _WatchCard extends StatelessWidget {
                 ItemIcon(item),
                 const SizedBox(width: 10),
                 Expanded(
-                    child: Text(item.title,
+                    child: Text(item.variantTitle,
                         style: Theme.of(context).textTheme.titleMedium)),
               ],
             ),
@@ -313,7 +449,9 @@ class _WatchDetailsState extends State<_WatchDetails> {
         'station_fee': stationFee,
       });
 
-  void refresh() => setState(() => detail = load());
+  void refresh() => setState(() {
+        detail = load();
+      });
 
   @override
   void dispose() {
@@ -652,9 +790,9 @@ class _WatchEditor extends StatefulWidget {
 class _WatchEditorState extends State<_WatchEditor> {
   late MarketItem? item = widget.initialItem;
   late String city =
-      cities.containsKey(widget.initialCity) ? widget.initialCity! : 'Caerleon';
+      cities.containsKey(widget.initialCity) ? widget.initialCity! : '*';
   late int quality =
-      qualities.containsKey(widget.initialQuality) ? widget.initialQuality! : 1;
+      qualities.containsKey(widget.initialQuality) ? widget.initialQuality! : 0;
   late bool premium = widget.premium;
   late final quantity = TextEditingController(
       text: (widget.existing?['quantity'] ?? 1).toString());
@@ -706,7 +844,7 @@ class _WatchEditorState extends State<_WatchEditor> {
         setState(() {
           saving = false;
           error = failure.code == 'watch_limit'
-              ? 'Можно отслеживать до 100 условий.'
+              ? 'Можно отслеживать до 100 разных предметов.'
               : failure.message;
         });
       }
@@ -733,16 +871,17 @@ class _WatchEditorState extends State<_WatchEditor> {
                 icon: item == null
                     ? const Icon(Icons.search)
                     : ItemIcon(item!, size: 27),
-                label: Text(item?.title ?? 'Выбрать предмет'),
+                label: Text(item?.variantTitle ?? 'Выбрать предмет'),
               ),
               const SizedBox(height: 12),
-              Fields(
-                minimum: 180,
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                spacing: 8,
                 children: [
                   Select<String>(
                     label: 'Рынок продажи',
                     value: city,
-                    options: cities,
+                    options: {'*': 'Все рынки', ...cities},
                     onChanged: saving || widget.existing != null
                         ? null
                         : (value) => setState(() => city = value),
@@ -750,7 +889,7 @@ class _WatchEditorState extends State<_WatchEditor> {
                   Select<int>(
                     label: 'Качество',
                     value: quality,
-                    options: qualities,
+                    options: {0: 'Все качества', ...qualities},
                     onChanged: saving || widget.existing != null
                         ? null
                         : (value) => setState(() => quality = value),
@@ -762,6 +901,12 @@ class _WatchEditorState extends State<_WatchEditor> {
                       decimal: true),
                 ],
               ),
+              if (city == '*' || city == 'Black Market')
+                const Padding(
+                  padding: EdgeInsets.only(top: 10),
+                  child: Text(
+                      'На Чёрном рынке экипировку выкупает NPC в Карлеоне.'),
+                ),
               const SizedBox(height: 10),
               MarketSwitch(
                   label: 'Премиум для расчёта налога',

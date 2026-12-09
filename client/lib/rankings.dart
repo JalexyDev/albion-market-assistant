@@ -22,7 +22,11 @@ class RankingsScreen extends StatefulWidget {
 
 class _RankingsScreenState extends State<RankingsScreen> {
   String city = 'Bridgewatch';
-  int quality = 1;
+  int quality = 0;
+  int tradeQuality = 1;
+  String category = '';
+  Set<String> excluded = {};
+  List<String> categories = [];
   String sort = 'change_pct';
   int period = 1;
   DateTimeRange? custom;
@@ -45,7 +49,15 @@ class _RankingsScreenState extends State<RankingsScreen> {
     return count == null || count < 1 || count > 1000000 ? null : count;
   }
 
-  Future<Json> fetchStatus() => widget.api.get('status')..ignore();
+  Future<Json> fetchStatus() => widget.api.get('status').then((data) {
+        final values = data['categories'];
+        if (mounted && values is List) {
+          setState(() => categories = values.whereType<String>().toList()
+            ..sort((a, b) => categoryName(a).compareTo(categoryName(b))));
+        }
+        return data;
+      })
+        ..ignore();
 
   Future<Json> fetch() {
     if (opportunities) {
@@ -53,7 +65,9 @@ class _RankingsScreenState extends State<RankingsScreen> {
       if (count == null) return Future.value(const <String, dynamic>{});
       return widget.api.get('opportunities', {
         'roi_target_pct': target,
-        'quality': quality,
+        'quality': tradeQuality,
+        'category': category,
+        'exclude_categories': excluded.join(','),
         'quantity': count,
         'premium': premium,
         'limit': 50,
@@ -65,6 +79,8 @@ class _RankingsScreenState extends State<RankingsScreen> {
     return widget.api.get('rankings', {
       'city': city,
       'quality': quality,
+      'category': category,
+      'exclude_categories': excluded.join(','),
       'sort': sort,
       'order':
           (movementRanking && drops) || (observationRanking && fewUpdatesFirst)
@@ -86,7 +102,8 @@ class _RankingsScreenState extends State<RankingsScreen> {
   void openItem(Json entry) => widget.onItem(CatalogSelection(
         item: MarketItem.fromJson(entry),
         city: city,
-        quality: quality,
+        quality:
+            number(entry['quality'])?.toInt() ?? (quality == 0 ? 1 : quality),
         period: period,
         customPeriod: custom,
         range: fetchedRange!,
@@ -98,7 +115,7 @@ class _RankingsScreenState extends State<RankingsScreen> {
         sellCity: string(entry['sell_city']),
         buyMode: string(entry['buy_mode'], 'instant'),
         sellMode: string(entry['sell_mode'], 'instant'),
-        quality: number(entry['quality'])?.toInt() ?? quality,
+        quality: number(entry['quality'])?.toInt() ?? tradeQuality,
         quantity: number(entry['quantity'])?.toInt() ?? routeQuantity,
         premium: premium,
         roiTarget: target,
@@ -196,9 +213,31 @@ class _RankingsScreenState extends State<RankingsScreen> {
                     ],
                     Select(
                       label: 'Качество',
-                      value: quality,
-                      options: qualities,
-                      onChanged: (value) => change(() => quality = value),
+                      value: opportunities ? tradeQuality : quality,
+                      options: opportunities
+                          ? qualities
+                          : {0: 'Все качества', ...qualities},
+                      onChanged: (value) => change(() {
+                        if (opportunities) {
+                          tradeQuality = value;
+                        } else {
+                          quality = value;
+                        }
+                      }),
+                    ),
+                    Select(
+                      label: 'Категория',
+                      value: category,
+                      options: {
+                        '': 'Все',
+                        for (final key in categories) key: categoryName(key),
+                      },
+                      onChanged: (value) => change(() => category = value),
+                    ),
+                    CategoryExclusions(
+                      categories: categories,
+                      excluded: excluded,
+                      onChanged: (value) => change(() => excluded = value),
                     ),
                   ],
                 ),
@@ -311,13 +350,16 @@ class _RankingsScreenState extends State<RankingsScreen> {
                     children: [
                       for (final (index, entry) in items.indexed) ...[
                         if (index > 0) const Divider(height: 1),
-                        _RankingRow(
-                          entry,
-                          opportunities: opportunities,
-                          onTap: opportunities
-                              ? () => openOpportunity(entry)
-                              : () => openItem(entry),
-                        ),
+                        if (objects(entry['variants']).isNotEmpty)
+                          _RankingGroup(entry, onTap: openItem)
+                        else
+                          _RankingRow(
+                            entry,
+                            opportunities: opportunities,
+                            onTap: opportunities
+                                ? () => openOpportunity(entry)
+                                : () => openItem(entry),
+                          ),
                       ],
                     ],
                   );
@@ -328,14 +370,51 @@ class _RankingsScreenState extends State<RankingsScreen> {
       );
 }
 
+class _RankingGroup extends StatelessWidget {
+  const _RankingGroup(this.entry, {required this.onTap});
+
+  final Json entry;
+  final ValueChanged<Json> onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final item = MarketItem.fromJson(entry);
+    return ExpansionTile(
+      key: PageStorageKey(item.id),
+      leading: ItemIcon(item),
+      title: Text(item.variantTitle),
+      subtitle:
+          Text('Показатель для качества «${qualityName(entry['quality'])}»'),
+      trailing: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          MovementValue(marketChange(entry)),
+          const Icon(Icons.expand_more)
+        ],
+      ),
+      children: [
+        for (final variant in objects(entry['variants']))
+          _RankingRow(
+            variant,
+            opportunities: false,
+            showQuality: true,
+            onTap: () => onTap(variant),
+          ),
+      ],
+    );
+  }
+}
+
 class _RankingRow extends StatelessWidget {
   const _RankingRow(
     this.entry, {
     required this.opportunities,
     required this.onTap,
+    this.showQuality = false,
   });
   final Json entry;
   final bool opportunities;
+  final bool showQuality;
   final VoidCallback onTap;
 
   @override
@@ -357,8 +436,8 @@ class _RankingRow extends StatelessWidget {
     final saleTax = object(entry['fees'])['sale_tax'];
     final indicative = entry['depth_status'] == 'indicative';
     return ListTile(
-      leading: ItemIcon(item),
-      title: Text(item.title),
+      leading: showQuality ? null : ItemIcon(item),
+      title: Text(showQuality ? qualityName(entry['quality']) : item.title),
       subtitle: Text(
         opportunities
             ? [

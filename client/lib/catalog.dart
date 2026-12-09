@@ -11,6 +11,7 @@ import 'trades.dart';
 import 'ui.dart';
 
 const categoryNames = {
+  'stone': 'Камень и блоки',
   'weapon': 'Оружие',
   'weapons': 'Оружие',
   'armor': 'Доспехи',
@@ -43,8 +44,75 @@ const categoryNames = {
   'other': 'Другое',
 };
 
-String _categoryName(String value) =>
+String categoryName(String value) =>
     categoryNames[value] ?? categoryNames['other']!;
+
+class CategoryExclusions extends StatelessWidget {
+  const CategoryExclusions({
+    super.key,
+    required this.categories,
+    required this.excluded,
+    required this.onChanged,
+  });
+
+  final List<String> categories;
+  final Set<String> excluded;
+  final ValueChanged<Set<String>> onChanged;
+
+  @override
+  Widget build(BuildContext context) => OutlinedButton.icon(
+        onPressed: categories.isEmpty
+            ? null
+            : () async {
+                final selected = {...excluded};
+                final result = await showDialog<Set<String>>(
+                  context: context,
+                  builder: (context) => StatefulBuilder(
+                    builder: (context, update) => AlertDialog(
+                      title: const Text('Скрыть категории'),
+                      scrollable: true,
+                      content: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          for (final category in categories)
+                            CheckboxListTile(
+                              title: Text(categoryName(category)),
+                              value: selected.contains(category),
+                              onChanged: (checked) => update(() {
+                                if (checked == true) {
+                                  selected.add(category);
+                                } else {
+                                  selected.remove(category);
+                                }
+                              }),
+                            ),
+                        ],
+                      ),
+                      actions: [
+                        TextButton(
+                          onPressed: () => update(selected.clear),
+                          child: const Text('Сбросить'),
+                        ),
+                        TextButton(
+                          onPressed: () => Navigator.pop(context),
+                          child: const Text('Отмена'),
+                        ),
+                        FilledButton(
+                          onPressed: () => Navigator.pop(context, selected),
+                          child: const Text('Применить'),
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+                if (result != null && context.mounted) onChanged(result);
+              },
+        icon: const Icon(Icons.filter_alt_off_outlined),
+        label: Text(excluded.isEmpty
+            ? 'Скрыть категории'
+            : 'Скрыто категорий: ${excluded.length}'),
+      );
+}
 
 class CatalogSelection {
   const CatalogSelection({
@@ -87,6 +155,7 @@ class CatalogScreenState extends State<CatalogScreen> {
   final searchFocus = FocusNode();
   Timer? debounce;
   String category = '';
+  Set<String> excluded = {};
   String query = '';
   int tier = 0;
   int enchantment = -1;
@@ -103,6 +172,7 @@ class CatalogScreenState extends State<CatalogScreen> {
   Future<CatalogPage> fetch() => widget.api.catalog({
         'q': query,
         'category': category,
+        'exclude_categories': excluded.join(','),
         'tier': tier == 0 ? null : tier,
         'enchantment': enchantment == -1 ? null : enchantment,
         'quality': quality == 0 ? null : quality,
@@ -111,7 +181,7 @@ class CatalogScreenState extends State<CatalogScreen> {
       }).then((page) {
         if (page.categories.isNotEmpty && mounted) {
           setState(() => categories = [...page.categories]
-            ..sort((a, b) => _categoryName(a).compareTo(_categoryName(b))));
+            ..sort((a, b) => categoryName(a).compareTo(categoryName(b))));
         }
         return page;
       });
@@ -209,7 +279,7 @@ class CatalogScreenState extends State<CatalogScreen> {
                       options: {
                         '': 'Все',
                         for (final value in categories)
-                          value: _categoryName(value),
+                          value: categoryName(value),
                       },
                       onChanged: (value) => filter(() => category = value),
                     ),
@@ -237,6 +307,11 @@ class CatalogScreenState extends State<CatalogScreen> {
                       value: quality,
                       options: {0: 'Все', ...qualities},
                       onChanged: (value) => filter(() => quality = value),
+                    ),
+                    CategoryExclusions(
+                      categories: categories,
+                      excluded: excluded,
+                      onChanged: (value) => filter(() => excluded = value),
                     ),
                   ],
                 ),
@@ -266,7 +341,7 @@ class CatalogScreenState extends State<CatalogScreen> {
                             if (item.tier != null)
                               'T${item.tier}${item.enchantment == null || item.enchantment == 0 ? '' : '.${item.enchantment}'}',
                             if (item.category.isNotEmpty)
-                              _categoryName(item.category),
+                              categoryName(item.category),
                           ].join(' · '),
                         ),
                         selected: selection?.id == item.id,

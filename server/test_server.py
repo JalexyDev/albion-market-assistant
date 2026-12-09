@@ -87,6 +87,48 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(data['quotes'][0]['freshness'], 'fresh')
         self.assertEqual(len(self.get('rankings', city='Bridgewatch')['items']), 1)
 
+    def test_category_exclusions_and_quality_groups_apply_before_ranking_limit(self):
+        enchanted = ITEM + '@1'
+        rock = 'T4_ROCK'
+        artefact = 'T4_ARTEFACT'
+        with closing(sqlite3.connect(self.db_path)) as db, db:
+            db.executemany('INSERT OR IGNORE INTO catalog VALUES (?,?,NULL)', [
+                (enchanted, 'Стальные доспехи'), (rock, 'Камень'), (artefact, 'Артефакт')])
+            db.executemany('INSERT INTO catalog_meta VALUES (?,4,?,?)', [
+                (ITEM, 0, 'armors'), (enchanted, 1, 'armors'),
+                (rock, 0, 'crafting'), (artefact, 0, 'artefacts')])
+            db.executemany('INSERT INTO history VALUES (?,?,?,24,?,100,?,?)', [
+                (item, 'Bridgewatch', grade, stamp(-1), volume, stamp(0))
+                for item, grade, volume in [(ITEM, 5, 900), (enchanted, 5, 800),
+                                            (rock, 1, 9000), (artefact, 1, 8000)]])
+        self.assertIn('stone', self.get('status')['categories'])
+        self.assertEqual(self.get('catalog', category='stone')['total'], 1)
+        self.assertEqual(self.get('catalog', category='crafting', exclude_categories='stone')['total'], 0)
+        results = self.get('rankings', sort='volume', quality=0, exclude_categories='stone,artefacts',
+                           limit=2, **{'from': stamp(-2), 'to': stamp(0)})['items']
+        self.assertEqual([(row['item'], row['tier'], row['enchantment']) for row in results],
+                         [(ITEM, 4, 0), (enchanted, 4, 1)])
+        self.assertEqual([(row['quality'], row['volume']) for row in results[0]['variants']],
+                         [(1, 200), (5, 900)])
+        self.assertTrue(self.get('opportunities', category='armors')['items'])
+        self.assertEqual(self.get('opportunities', category='armors', exclude_categories='armors')['items'], [])
+
+    def test_watch_all_markets_and_qualities_expands_without_duplicates(self):
+        payload = dict(item=ITEM, city='*', quality=0, quantity=1)
+        result = self.send('price-watches', **payload)
+        self.assertEqual(result['count'], len(CITIES) * 5)
+        self.assertEqual(self.send('price-watches', **payload), result)
+        rows = self.get('price-watches')['watches']
+        self.assertEqual({(row['city'], row['quality']) for row in rows},
+                         {(city, quality) for city in CITIES for quality in range(1, 6)})
+        by_scope = {(row['city'], row['quality']): row for row in rows}
+        self.assertEqual(by_scope['Martlock', 1]['proceeds'], 156)
+        self.assertIsNone(by_scope['Caerleon', 1]['proceeds'])
+        self.assertIsNone(by_scope['Black Market', 1]['proceeds'])
+        self.send('price-watches', item=MATERIAL, city='Martlock', quality=1, quantity=1)
+        self.assertEqual(self.send('price-watches/remove', item=ITEM)['count'], len(rows))
+        self.assertEqual([row['item'] for row in self.get('price-watches')['watches']], [MATERIAL])
+
     def test_frequent_collection_scans_market_rotates_history_and_honors_reset(self):
         with closing(sqlite3.connect(self.db_path)) as db, db:
             db.executemany('INSERT INTO catalog VALUES (?,?,NULL)',

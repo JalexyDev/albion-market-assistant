@@ -193,6 +193,8 @@ class MarketItem {
   final bool craftable;
 
   String get title => name.trim().isEmpty ? id : name;
+  String get variantTitle =>
+      tier == null ? title : '$title · $tier.${enchantment ?? 0}';
 }
 
 class CatalogPage {

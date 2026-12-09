@@ -7,13 +7,13 @@ from math import ceil
 if __package__:
     from .crafting import as_int, bonuses, craft
     from .market import (ApiError, CITIES, ROUTE_CITIES, book_execution, boolean, charge, choice, fee_policy,
-                         fill, integer, iso, number, pct, quality, sql_time, string, three_months_ago,
-                         volume_weighted_median)
+                         fill, integer, iso, item_parts, number, pct, sql_time, string, three_months_ago,
+                         utc, volume_weighted_median)
 else:
     from crafting import as_int, bonuses, craft
     from market import (ApiError, CITIES, ROUTE_CITIES, book_execution, boolean, charge, choice, fee_policy,
-                        fill, integer, iso, number, pct, quality, sql_time, string, three_months_ago,
-                        volume_weighted_median)
+                        fill, integer, iso, item_parts, number, pct, sql_time, string, three_months_ago,
+                        utc, volume_weighted_median)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS price_watches (
@@ -46,9 +46,20 @@ class PriceAlerts:
         with closing(self.connect()) as db:
             watches = [dict(row) for row in db.execute('SELECT * FROM price_watches ORDER BY id DESC')]
             alerts = [dict(row) for row in db.execute('SELECT * FROM price_alerts ORDER BY id DESC LIMIT 30')]
+        names = {}
+        recent = market.now - timedelta(days=2)
         for watch in watches:
-            item = market.lookup(watch['item'], required=False)
-            watch.update(name_ru=item['name_ru'] if item else watch['item'], premium=bool(watch['premium']))
+            key = watch['item']
+            if key not in names:
+                item = market.lookup(key, required=False)
+                names[key] = (item['name_ru'] or key) if item else key
+            tier, enchantment = item_parts(key)
+            proceeds = None
+            if watch['unit_price'] is not None and watch['observed_at'] and utc(watch['observed_at']) >= recent:
+                gross = round(watch['unit_price'] * watch['quantity'])
+                proceeds = gross - charge(gross, fee_policy({'premium': bool(watch['premium'])})['tax'])
+            watch.update(name_ru=names[key], premium=bool(watch['premium']),
+                         tier=tier, enchantment=enchantment, proceeds=proceeds)
         return dict(watches=watches, alerts=alerts)
 
     def notifications(self, market, _):
@@ -114,32 +125,39 @@ class PriceAlerts:
 
     def save(self, market, data):
         item = market.lookup(string(data, 'item', max_len=160))
-        city = choice(data, 'city', CITIES)
-        qual = quality(data)
+        city = choice(data, 'city', (*CITIES, '*'))
+        qual = integer(data, 'quality', 1, 0, 5)
         quantity = integer(data, 'quantity')
         threshold = number(data, 'threshold_pct', 30, 1, 10_000)
         premium = boolean(data, 'premium')
-        key = (item['item'], city, qual)
+        cities = CITIES if city == '*' else (city,)
+        qualities = range(1, 6) if qual == 0 else (qual,)
+        ids = []
         with closing(self.connect()) as db:
             db.execute('BEGIN IMMEDIATE')
-            existing = db.execute('SELECT * FROM price_watches WHERE item=? AND city=? AND quality=?', key).fetchone()
-            if existing is None:
-                if db.execute('SELECT COUNT(*) FROM price_watches').fetchone()[0] >= 100:
-                    raise ApiError('Watch limit reached', 'watch_limit', 409)
-                watch_id = db.execute('''INSERT INTO price_watches(item, city, quality, quantity, threshold_pct, premium)
-                                         VALUES (?, ?, ?, ?, ?, ?)''', (*key, quantity, threshold, premium)).lastrowid
-            else:
-                watch_id = existing['id']
-                changed = (existing['quantity'], existing['threshold_pct']) != (quantity, threshold)
-                db.execute('''UPDATE price_watches SET quantity=?, threshold_pct=?, premium=?,
-                              above_threshold=CASE WHEN ? THEN 0 ELSE above_threshold END WHERE id=?''',
-                           (quantity, threshold, premium, changed, watch_id))
-            watch = db.execute('SELECT * FROM price_watches WHERE id=?', (watch_id,)).fetchone()
-            self.evaluate_watch(db, market, watch)
+            existing = db.execute('SELECT 1 FROM price_watches WHERE item=? LIMIT 1', (item['item'],)).fetchone()
+            if not existing and db.execute('SELECT COUNT(DISTINCT item) FROM price_watches').fetchone()[0] >= 100:
+                raise ApiError('Watch limit reached', 'watch_limit', 409)
+            for location in cities:
+                for grade in qualities:
+                    watch = db.execute('''INSERT INTO price_watches(item,city,quality,quantity,threshold_pct,premium)
+                        VALUES (?,?,?,?,?,?)
+                        ON CONFLICT(item,city,quality) DO UPDATE SET
+                            above_threshold=CASE WHEN quantity<>excluded.quantity OR threshold_pct<>excluded.threshold_pct
+                                                 THEN 0 ELSE above_threshold END,
+                            quantity=excluded.quantity, threshold_pct=excluded.threshold_pct, premium=excluded.premium
+                        RETURNING *''', (item['item'], location, grade, quantity, threshold, premium)).fetchone()
+                    ids.append(watch['id'])
+                    self.evaluate_watch(db, market, watch)
             db.commit()
-        return dict(id=watch_id)
+        return dict(id=ids[0], count=len(ids))
 
     def remove(self, market, data):
+        if 'item' in data:
+            item = string(data, 'item', max_len=160)
+            with closing(self.connect()) as db:
+                removed = db.execute('DELETE FROM price_watches WHERE item=?', (item,)).rowcount
+            return dict(item=item, count=removed)
         watch_id = integer(data, 'id', high=2**53 - 1)
         with closing(self.connect()) as db:
             db.execute('DELETE FROM price_watches WHERE id=?', (watch_id,))
