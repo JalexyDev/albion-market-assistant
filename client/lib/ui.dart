@@ -676,7 +676,7 @@ class _ItemPickerState extends State<ItemPicker> {
       Select<int>(
         label: 'Зачарование',
         value: filters.enchantment,
-        options: {-1: 'Все', for (var n = 0; n <= 4; n++) n: '+$n'},
+        options: {-1: 'Все', for (var n = 0; n <= 4; n++) n: '$n'},
         onChanged: (value) => refresh((
           tier: filters.tier,
           quality: filters.quality,
