@@ -291,6 +291,13 @@ void main() {
 
       await tester.tap(find.text('Котировки').first);
       await tester.pumpAndSettle();
+      final label = find.text('Качество для котировок');
+      final field = find.descendant(
+        of: find.widgetWithText(FieldLabel, 'Качество для котировок'),
+        matching: find.byType(InputDecorator),
+      );
+      expect(tester.getTopLeft(field).dy - tester.getBottomLeft(label).dy, 6);
+      expect(tester.widget<InputDecorator>(field).decoration.labelText, isNull);
       expect(quotes.single.queryParameters['city'], 'Bridgewatch');
       expect(quotes.single.queryParameters['from'],
           comparisons.single.queryParameters['from']);

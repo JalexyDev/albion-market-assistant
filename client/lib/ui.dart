@@ -202,6 +202,30 @@ class Fields extends StatelessWidget {
       );
 }
 
+class FieldLabel extends StatelessWidget {
+  const FieldLabel(this.label, {super.key, required this.child});
+
+  final String label;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => MergeSemantics(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          spacing: 6,
+          children: [
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 2),
+              child:
+                  Text(label, style: Theme.of(context).textTheme.labelMedium),
+            ),
+            child,
+          ],
+        ),
+      );
+}
+
 class Select<T> extends StatelessWidget {
   const Select({
     super.key,
@@ -216,27 +240,31 @@ class Select<T> extends StatelessWidget {
   final ValueChanged<T>? onChanged;
 
   @override
-  Widget build(BuildContext context) => InputDecorator(
-        decoration: InputDecoration(labelText: label),
-        child: DropdownButtonHideUnderline(
-          child: DropdownButton<T>(
-            elevation: 3,
-            value: options.containsKey(value) ? value : null,
-            isExpanded: true,
-            isDense: true,
-            items: options.entries
-                .map(
-                  (option) => DropdownMenuItem(
-                    value: option.key,
-                    child: Text(option.value, overflow: TextOverflow.ellipsis),
-                  ),
-                )
-                .toList(),
-            onChanged: onChanged == null
-                ? null
-                : (value) {
-                    if (value != null) onChanged!(value);
-                  },
+  Widget build(BuildContext context) => FieldLabel(
+        label,
+        child: InputDecorator(
+          decoration: InputDecoration(enabled: onChanged != null),
+          child: DropdownButtonHideUnderline(
+            child: DropdownButton<T>(
+              elevation: 3,
+              value: options.containsKey(value) ? value : null,
+              isExpanded: true,
+              isDense: true,
+              items: options.entries
+                  .map(
+                    (option) => DropdownMenuItem(
+                      value: option.key,
+                      child:
+                          Text(option.value, overflow: TextOverflow.ellipsis),
+                    ),
+                  )
+                  .toList(),
+              onChanged: onChanged == null
+                  ? null
+                  : (value) {
+                      if (value != null) onChanged!(value);
+                    },
+            ),
           ),
         ),
       );
@@ -256,11 +284,13 @@ class NumField extends StatelessWidget {
   final ValueChanged<String>? onChanged;
 
   @override
-  Widget build(BuildContext context) => TextField(
-        controller: controller,
-        onChanged: onChanged,
-        decoration: InputDecoration(labelText: label),
-        keyboardType: TextInputType.numberWithOptions(decimal: decimal),
+  Widget build(BuildContext context) => FieldLabel(
+        label,
+        child: TextField(
+          controller: controller,
+          onChanged: onChanged,
+          keyboardType: TextInputType.numberWithOptions(decimal: decimal),
+        ),
       );
 }
 
@@ -638,19 +668,21 @@ class _ItemPickerState extends State<ItemPicker> {
   }
 
   Widget searchBar() {
-    final field = TextField(
-      controller: search,
-      autofocus: true,
-      textInputAction: TextInputAction.search,
-      decoration: const InputDecoration(
-        labelText: 'Название или ID',
-        prefixIcon: Icon(Icons.search),
+    final field = FieldLabel(
+      'Название или ID',
+      child: TextField(
+        controller: search,
+        autofocus: true,
+        textInputAction: TextInputAction.search,
+        decoration: const InputDecoration(
+          prefixIcon: Icon(Icons.search),
+        ),
+        onSubmitted: (_) => refresh(),
+        onChanged: (_) {
+          debounce?.cancel();
+          debounce = Timer(const Duration(milliseconds: 250), refresh);
+        },
       ),
-      onSubmitted: (_) => refresh(),
-      onChanged: (_) {
-        debounce?.cancel();
-        debounce = Timer(const Duration(milliseconds: 250), refresh);
-      },
     );
     final controls = [
       Select<int>(

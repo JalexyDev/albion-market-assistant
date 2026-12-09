@@ -373,25 +373,27 @@ class CatalogScreenState extends State<CatalogScreen> {
       );
 
   Widget searchFilters() {
-    final name = TextField(
-      controller: search,
-      focusNode: searchFocus,
-      textInputAction: TextInputAction.search,
-      decoration: const InputDecoration(
-        labelText: 'Название или ID',
-        prefixIcon: Icon(Icons.search),
+    final name = FieldLabel(
+      'Название или ID',
+      child: TextField(
+        controller: search,
+        focusNode: searchFocus,
+        textInputAction: TextInputAction.search,
+        decoration: const InputDecoration(
+          prefixIcon: Icon(Icons.search),
+        ),
+        onChanged: (value) {
+          debounce?.cancel();
+          debounce = Timer(
+            const Duration(milliseconds: 250),
+            () => filter(() => query = value.trim()),
+          );
+        },
+        onSubmitted: (value) {
+          debounce?.cancel();
+          filter(() => query = value.trim());
+        },
       ),
-      onChanged: (value) {
-        debounce?.cancel();
-        debounce = Timer(
-          const Duration(milliseconds: 250),
-          () => filter(() => query = value.trim()),
-        );
-      },
-      onSubmitted: (value) {
-        debounce?.cancel();
-        filter(() => query = value.trim());
-      },
     );
     final variants = [
       Select<int>(

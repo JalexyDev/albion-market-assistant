@@ -403,22 +403,26 @@ class _ServerSettingsState extends State<ServerSettings> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             mainAxisSize: MainAxisSize.min,
             children: [
-              TextField(
-                controller: endpoint,
-                keyboardType: TextInputType.url,
-                autocorrect: false,
-                enabled: !busy,
-                decoration: const InputDecoration(labelText: 'Адрес API'),
+              FieldLabel(
+                'Адрес API',
+                child: TextField(
+                  controller: endpoint,
+                  keyboardType: TextInputType.url,
+                  autocorrect: false,
+                  enabled: !busy,
+                ),
               ),
               const SizedBox(height: 12),
-              TextField(
-                controller: token,
-                obscureText: true,
-                autocorrect: false,
-                enabled: !busy,
-                decoration: const InputDecoration(
-                  labelText: 'Токен',
-                  helperText: 'Действует до закрытия приложения.',
+              FieldLabel(
+                'Токен',
+                child: TextField(
+                  controller: token,
+                  obscureText: true,
+                  autocorrect: false,
+                  enabled: !busy,
+                  decoration: const InputDecoration(
+                    helperText: 'Действует до закрытия приложения.',
+                  ),
                 ),
               ),
               if (message != null)

@@ -474,8 +474,7 @@ void main() {
       maxAge: 21,
     )));
     Future<void> enter(String label, String value) async {
-      final input = find.byWidgetPredicate(
-          (w) => w is TextField && w.decoration?.labelText == label);
+      final input = labeledTextField(label);
       await tester.ensureVisible(input);
       await tester.enterText(input, value);
       await tester.pumpAndSettle();
@@ -503,8 +502,7 @@ void main() {
       'Известная цена закупки',
       'Стоимость перевозки партии',
     ]) {
-      final input = tester.widget<TextField>(find.byWidgetPredicate(
-          (w) => w is TextField && w.decoration?.labelText == label));
+      final input = tester.widget<TextField>(labeledTextField(label));
       expect(input.controller!.text, isEmpty);
     }
 
@@ -768,13 +766,12 @@ void main() {
     await tester.pumpAndSettle();
     expect(Theme.of(tester.element(find.byType(ItemPicker))).brightness,
         Brightness.light);
-    await tester.enterText(
-        find.widgetWithText(TextField, 'Название или ID'), 'сумка');
+    await tester.enterText(labeledTextField('Название или ID'), 'сумка');
     await tester.pumpAndSettle(const Duration(milliseconds: 300));
     await tester.tap(find.text('Сумка (знаток)'));
     await tester.pumpAndSettle();
     Future<void> fill(String label, String value) async {
-      final field = find.widgetWithText(TextField, label);
+      final field = labeledTextField(label);
       await tester.ensureVisible(field);
       await tester.enterText(field, value);
       await tester.pumpAndSettle();
@@ -796,7 +793,7 @@ void main() {
     expect(find.text('В наличии 3 шт.'), findsOneWidget);
     expect(
         tester
-            .widget<TextField>(find.widgetWithText(TextField, 'Продано, шт.'))
+            .widget<TextField>(labeledTextField('Продано, шт.'))
             .controller!
             .text,
         isEmpty);
@@ -1233,6 +1230,9 @@ void main() {
             ]
           });
         }
+        if (request.url.path == '/v1/market') {
+          return response({'quotes': []});
+        }
         expect(request.url.path, '/v1/market-comparison');
         expect(request.url.queryParameters['item'], 'T4_BAG');
         return response({
@@ -1271,6 +1271,18 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Средняя цена, серебро'), findsOneWidget);
     expect(find.text('Объём продаж, шт.'), findsOneWidget);
+    final quotes = find.text('Котировки');
+    await tester.ensureVisible(quotes);
+    await tester.tap(quotes);
+    await tester.pumpAndSettle();
+    final quality = find.text('Качество для котировок');
+    await tester.ensureVisible(quality);
+    final field = find.descendant(
+      of: find.widgetWithText(FieldLabel, 'Качество для котировок'),
+      matching: find.byType(InputDecorator),
+    );
+    expect(tester.getTopLeft(field).dy - tester.getBottomLeft(quality).dy, 6);
+    await tester.ensureVisible(find.text('Каталог'));
     await tester.tap(find.text('Каталог'));
     await tester.pumpAndSettle();
     expect(find.text('Сумка'), findsOneWidget);
@@ -1280,3 +1292,8 @@ void main() {
 
 http.Response response(Json data) =>
     http.Response.bytes(utf8.encode(jsonEncode(data)), 200);
+
+Finder labeledTextField(String label) => find.descendant(
+      of: find.widgetWithText(FieldLabel, label),
+      matching: find.byType(TextField),
+    );

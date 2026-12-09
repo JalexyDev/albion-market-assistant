@@ -328,14 +328,16 @@ class _CraftScreenState extends State<CraftScreen> {
                   tilePadding: EdgeInsets.zero,
                   title: const Text('Свои цены материалов'),
                   children: [
-                    TextField(
-                      controller: prices,
-                      onChanged: (_) => edit(() {}),
-                      minLines: 2,
-                      maxLines: 6,
-                      decoration: const InputDecoration(
-                        labelText: 'ID = цена',
-                        helperText: 'По одному материалу на строку',
+                    FieldLabel(
+                      'ID = цена',
+                      child: TextField(
+                        controller: prices,
+                        onChanged: (_) => edit(() {}),
+                        minLines: 2,
+                        maxLines: 6,
+                        decoration: const InputDecoration(
+                          helperText: 'По одному материалу на строку',
+                        ),
                       ),
                     ),
                   ],
